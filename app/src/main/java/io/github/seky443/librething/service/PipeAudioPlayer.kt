@@ -8,6 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import java.io.File
+import java.nio.ByteBuffer
 import java.io.FileDescriptor
 import kotlin.concurrent.thread
 
@@ -24,12 +25,12 @@ import kotlin.concurrent.thread
  */
 class PipeAudioPlayer(
     private val pipeFile: File,
+    private val floatPcm: Boolean = false,
     private val onError: (String) -> Unit = {},
 ) {
     private companion object {
         const val SAMPLE_RATE = 44_100
         const val CHANNEL_CONFIG = AudioFormat.CHANNEL_OUT_STEREO
-        const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
         const val POLL_TIMEOUT_MS = 200
     }
 
@@ -42,9 +43,9 @@ class PipeAudioPlayer(
      * reader thread. The daemon opens the pipe for writing in blocking mode and will fail
      * immediately with ENOENT if the node isn't there yet.
      */
-    fun start() {
+    fun start(createFifo: Boolean = true) {
         if (running) return
-        prepareFifo()
+        if (createFifo) prepareFifo()
         running = true
         readerThread = thread(name = "pipe-audio-reader", isDaemon = true) { readLoop() }
     }
@@ -70,7 +71,8 @@ class PipeAudioPlayer(
      * hanging playback on every subsequent transfer back to this device after the first.
      */
     private fun readLoop() {
-        val minBufferBytes = AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, ENCODING).coerceAtLeast(4096)
+        val encoding = if (floatPcm) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
+        val minBufferBytes = AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, encoding).coerceAtLeast(4096)
         val audioTrack = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -82,7 +84,7 @@ class PipeAudioPlayer(
                 AudioFormat.Builder()
                     .setSampleRate(SAMPLE_RATE)
                     .setChannelMask(CHANNEL_CONFIG)
-                    .setEncoding(ENCODING)
+                    .setEncoding(encoding)
                     .build()
             )
             // Back to 4x the platform minimum (was briefly trimmed to 2x for a shorter
@@ -99,7 +101,7 @@ class PipeAudioPlayer(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        val buffer = ByteArray(8192)
+        val buffer = ByteBuffer.allocateDirect(8192)
         try {
             audioTrack.play()
             while (running) {
@@ -125,7 +127,7 @@ class PipeAudioPlayer(
 
     /** Reads and plays one writer session's worth of PCM; returns on EOF (writer closed) or
      * when [running] goes false, either way leaving the fd for the caller to close. */
-    private fun readSessionFromPipe(fd: FileDescriptor, audioTrack: AudioTrack, buffer: ByteArray) {
+    private fun readSessionFromPipe(fd: FileDescriptor, audioTrack: AudioTrack, buffer: ByteBuffer) {
         val pollFd = StructPollfd().apply {
             this.fd = fd
             events = OsConstants.POLLIN.toShort()
@@ -139,13 +141,18 @@ class PipeAudioPlayer(
             if (readyCount <= 0) continue
 
             val n = try {
-                Os.read(fd, buffer, 0, buffer.size)
+                buffer.clear()
+                Os.read(fd, buffer)
             } catch (e: ErrnoException) {
                 if (e.errno == OsConstants.EAGAIN) continue else throw e
             }
             if (n < 0) return
             if (n == 0) return // Writer closed this session; caller reopens for the next one.
-            audioTrack.write(buffer, 0, n)
+            buffer.flip()
+            while (running && buffer.hasRemaining()) {
+                val written = audioTrack.write(buffer, buffer.remaining(), AudioTrack.WRITE_BLOCKING)
+                check(written > 0) { "AudioTrack write failed ($written)" }
+            }
         }
     }
 }

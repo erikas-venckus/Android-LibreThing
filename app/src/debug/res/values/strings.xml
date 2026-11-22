@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">LibreThing Clock</string>
+    <string name="default_receiver_name">Lenovo Smart Clock</string>
+</resources>

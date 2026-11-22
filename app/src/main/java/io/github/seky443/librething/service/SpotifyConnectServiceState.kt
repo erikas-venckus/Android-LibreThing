@@ -59,7 +59,7 @@ object SpotifyConnectServiceState {
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
 
-    @Volatile private var apiClient: GoLibrespotApiClient? = null
+    @Volatile private var apiClient: PlaybackControls? = null
 
     /** Set by [DeviceVolumeBridge] while it's running; lets [setVolumeFromUi] mirror an
      * app-originated volume change onto `STREAM_MUSIC` without this object needing a
@@ -68,7 +68,7 @@ object SpotifyConnectServiceState {
      * to anyway. */
     @Volatile internal var localVolumeSync: ((value: Int, max: Int) -> Unit)? = null
 
-    internal fun attach(client: GoLibrespotApiClient?) {
+    internal fun attach(client: PlaybackControls?) {
         apiClient = client
         _isServiceRunning.value = client != null
         if (client == null) {

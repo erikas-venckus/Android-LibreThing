@@ -23,6 +23,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".clock"
+            versionNameSuffix = ".2"
+        }
         release {
             optimization {
                 enable = false

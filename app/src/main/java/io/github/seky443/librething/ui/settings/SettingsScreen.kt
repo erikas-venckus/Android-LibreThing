@@ -71,6 +71,7 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     val isBatteryExempt by viewModel.isBatteryOptimizationExempt.collectAsState()
     val isOverlayPermissionGranted by viewModel.isOverlayPermissionGranted.collectAsState()
     val context = LocalContext.current
+    val clock = remember(context) { io.github.seky443.librething.service.ClockSoloist.isInstalled(context) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshBatteryOptimizationStatus()
@@ -84,6 +85,19 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        if (clock) {
+            SettingsSection(title = stringResource(R.string.settings_section_device_configuration)) {
+                var name by remember(config.deviceName) { mutableStateOf(config.deviceName) }
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text(stringResource(R.string.settings_device_name_label)) },
+                    modifier = Modifier.fillMaxWidth())
+                OutlinedButton(
+                    enabled = name.isNotBlank() && name.trim() != config.deviceName,
+                    onClick = { val saved = name.trim(); viewModel.updateConfig { it.copy(deviceName = saved) } },
+                ) { Text(stringResource(R.string.clock_apply_name)) }
+                Text(stringResource(R.string.clock_quality_hint), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         SettingsSection(title = stringResource(R.string.settings_section_dashboard)) {
             SwitchRow(
                 title = stringResource(R.string.settings_nerd_mode_title),
@@ -215,7 +229,7 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             )
         }
 
-        SettingsSection(title = stringResource(R.string.settings_section_device_configuration)) {
+        if (!clock) SettingsSection(title = stringResource(R.string.settings_section_device_configuration)) {
             var deviceName by remember(config.deviceName) { mutableStateOf(config.deviceName) }
             OutlinedTextField(
                 value = deviceName,
@@ -235,46 +249,48 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
         }
 
         SettingsSection(title = stringResource(R.string.settings_section_playback)) {
-            SectionLabel(stringResource(R.string.settings_bitrate_label))
-            RadioGroup(
-                options = GoLibrespotConfig.BITRATE_OPTIONS,
-                selected = config.bitrate,
-                label = { stringResource(R.string.settings_bitrate_option_format, it) },
-                onSelected = { viewModel.updateConfig { c -> c.copy(bitrate = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_volume_normalization_title),
-                subtitle = stringResource(R.string.settings_volume_normalization_subtitle),
-                checked = !config.normalisationDisabled,
-                onCheckedChange = { viewModel.updateConfig { c -> c.copy(normalisationDisabled = !it) } },
-            )
-            AnimatedVisibility(visible = !config.normalisationDisabled) {
-                // Indented so it visually reads as "these two are options of the switch above",
-                // not a separate, unrelated group of controls.
-                Column(modifier = Modifier.padding(start = 16.dp)) {
-                    SwitchRow(
-                        title = stringResource(R.string.settings_use_album_gain_title),
-                        subtitle = stringResource(R.string.settings_use_album_gain_subtitle),
-                        checked = config.normalisationUseAlbumGain,
-                        onCheckedChange = { viewModel.updateConfig { c -> c.copy(normalisationUseAlbumGain = it) } },
-                    )
-                    LabeledSlider(
-                        label = stringResource(R.string.settings_pregain_label),
-                        valueText = stringResource(R.string.settings_pregain_value_format, "%+.1f".format(config.normalisationPregain)),
-                        value = config.normalisationPregain,
-                        onValueChange = { viewModel.updateConfig { c -> c.copy(normalisationPregain = it) } },
-                        valueRange = -10f..10f,
-                        rangeStartText = stringResource(R.string.settings_pregain_range_min),
-                        rangeEndText = stringResource(R.string.settings_pregain_range_max),
-                    )
+            if (!clock) {
+                SectionLabel(stringResource(R.string.settings_bitrate_label))
+                RadioGroup(
+                    options = GoLibrespotConfig.BITRATE_OPTIONS,
+                    selected = config.bitrate,
+                    label = { stringResource(R.string.settings_bitrate_option_format, it) },
+                    onSelected = { viewModel.updateConfig { c -> c.copy(bitrate = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_volume_normalization_title),
+                    subtitle = stringResource(R.string.settings_volume_normalization_subtitle),
+                    checked = !config.normalisationDisabled,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(normalisationDisabled = !it) } },
+                )
+                AnimatedVisibility(visible = !config.normalisationDisabled) {
+                    // Indented so it visually reads as "these two are options of the switch above",
+                    // not a separate, unrelated group of controls.
+                    Column(modifier = Modifier.padding(start = 16.dp)) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_use_album_gain_title),
+                            subtitle = stringResource(R.string.settings_use_album_gain_subtitle),
+                            checked = config.normalisationUseAlbumGain,
+                            onCheckedChange = { viewModel.updateConfig { c -> c.copy(normalisationUseAlbumGain = it) } },
+                        )
+                        LabeledSlider(
+                            label = stringResource(R.string.settings_pregain_label),
+                            valueText = stringResource(R.string.settings_pregain_value_format, "%+.1f".format(config.normalisationPregain)),
+                            value = config.normalisationPregain,
+                            onValueChange = { viewModel.updateConfig { c -> c.copy(normalisationPregain = it) } },
+                            valueRange = -10f..10f,
+                            rangeStartText = stringResource(R.string.settings_pregain_range_min),
+                            rangeEndText = stringResource(R.string.settings_pregain_range_max),
+                        )
+                    }
                 }
+                SwitchRow(
+                    title = stringResource(R.string.settings_autoplay_title),
+                    subtitle = stringResource(R.string.settings_autoplay_subtitle),
+                    checked = !config.disableAutoplay,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(disableAutoplay = !it) } },
+                )
             }
-            SwitchRow(
-                title = stringResource(R.string.settings_autoplay_title),
-                subtitle = stringResource(R.string.settings_autoplay_subtitle),
-                checked = !config.disableAutoplay,
-                onCheckedChange = { viewModel.updateConfig { c -> c.copy(disableAutoplay = !it) } },
-            )
             SwitchRow(
                 title = stringResource(R.string.settings_mask_track_transition_flash_title),
                 subtitle = stringResource(R.string.settings_mask_track_transition_flash_subtitle),

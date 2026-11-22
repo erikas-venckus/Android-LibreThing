@@ -33,6 +33,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -86,6 +88,7 @@ class SpotifyConnectService : LifecycleService() {
 
     private lateinit var settingsRepository: SettingsRepository
     private var processController: GoProcessController? = null
+    private var soloist: ClockSoloist? = null
     private var pipeAudioPlayer: PipeAudioPlayer? = null
     private var apiClient: GoLibrespotApiClient? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -110,7 +113,9 @@ class SpotifyConnectService : LifecycleService() {
         startForeground(NOTIFICATION_ID, buildNotification(ConnectionState.Starting, null))
         serviceEventLog = ServiceEventLog(applicationContext)
             .also { it.append("service starting (pid ${android.os.Process.myPid()})") }
-        volumeBridge = DeviceVolumeBridge(applicationContext, lifecycleScope, settingsRepository).also { it.start() }
+        if (!ClockSoloist.isInstalled(this)) {
+            volumeBridge = DeviceVolumeBridge(applicationContext, lifecycleScope, settingsRepository).also { it.start() }
+        }
         bluetoothConnectionWatcher = BluetoothConnectionWatcher(applicationContext).also { it.start() }
         launchDaemon()
         observeStateForNotification()
@@ -148,6 +153,16 @@ class SpotifyConnectService : LifecycleService() {
             if (appPrefs.holdWakeLock && wakeLock?.isHeld != true) acquireWakeLock()
             clearCacheIfOverLimit(appPrefs)
 
+            if (ClockSoloist.isInstalled(this@SpotifyConnectService)) {
+                settingsRepository.goLibrespotConfig.map { it.deviceName }.distinctUntilChanged().collectLatest { name ->
+                    val receiver = ClockSoloist(this@SpotifyConnectService, lifecycleScope)
+                    soloist = receiver
+                    SpotifyConnectServiceState.attach(receiver)
+                    SpotifyConnectServiceState.setConnectionState(ConnectionState.Starting)
+                    receiver.run(name)
+                }
+                return@launch
+            }
             val config = settingsRepository.goLibrespotConfig.first()
             val initialVolumeSteps = (settingsRepository.lastVolumeFraction.first() * GoLibrespotConfigWriter.VOLUME_STEPS)
                 .roundToInt()
@@ -400,6 +415,8 @@ class SpotifyConnectService : LifecycleService() {
      * deliberately keeps the same instance (and its [android.media.AudioTrack]) alive instead
      * of tearing it down here too. */
     private fun teardownDaemonProcess() {
+        soloist?.close()
+        soloist = null
         healthCheckJob?.cancel()
         healthCheckJob = null
         apiClient?.disconnectEvents()

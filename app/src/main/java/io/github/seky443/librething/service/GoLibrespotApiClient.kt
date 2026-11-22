@@ -52,7 +52,7 @@ sealed interface PlayerEvent {
 class GoLibrespotApiClient(
     private val onEvent: (PlayerEvent) -> Unit,
     private val onLog: (LogEntry) -> Unit,
-) {
+) : PlaybackControls {
     private val baseHttpUrl = "http://${GoLibrespotPaths.API_HOST}:${GoLibrespotPaths.API_PORT}"
     private val json = Json { ignoreUnknownKeys = true }
     private val emptyJsonBody = "{}".toRequestBody(JSON_MEDIA_TYPE)
@@ -180,13 +180,13 @@ class GoLibrespotApiClient(
         }
     }
 
-    fun resume() = post("/player/resume")
-    fun pause() = post("/player/pause")
-    fun playPause() = post("/player/playpause")
-    fun next() = post("/player/next")
-    fun previous() = post("/player/prev")
-    fun setVolume(value: Int) = post("/player/volume", """{"volume":$value}""")
-    fun seek(positionMs: Long) = post("/player/seek", """{"position":$positionMs}""")
+    override fun resume() = post("/player/resume")
+    override fun pause() = post("/player/pause")
+    override fun playPause() = post("/player/playpause")
+    override fun next() = post("/player/next")
+    override fun previous() = post("/player/prev")
+    override fun setVolume(value: Int) = post("/player/volume", """{"volume":$value}""")
+    override fun seek(positionMs: Long) = post("/player/seek", """{"position":$positionMs}""")
 
     private fun post(path: String, jsonBody: String? = null) {
         val body = jsonBody?.toRequestBody(JSON_MEDIA_TYPE) ?: emptyJsonBody

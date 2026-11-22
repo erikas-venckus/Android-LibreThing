@@ -16,6 +16,8 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 /** Persists [GoLibrespotConfig] and [AppPreferences] via Jetpack DataStore Preferences. */
 class SettingsRepository(private val context: Context) {
 
+    private val defaultDeviceName = context.getString(io.github.seky443.librething.R.string.default_receiver_name)
+
     private object Keys {
         val DEVICE_NAME = stringPreferencesKey("device_name")
         val DEVICE_TYPE = stringPreferencesKey("device_type")
@@ -119,7 +121,7 @@ class SettingsRepository(private val context: Context) {
     val goLibrespotConfig: Flow<GoLibrespotConfig> = context.dataStore.data.map { prefs ->
         val defaults = GoLibrespotConfig()
         GoLibrespotConfig(
-            deviceName = prefs[Keys.DEVICE_NAME] ?: defaults.deviceName,
+            deviceName = prefs[Keys.DEVICE_NAME] ?: defaultDeviceName,
             deviceType = prefs[Keys.DEVICE_TYPE]?.let { DeviceType.fromWireValue(it) } ?: defaults.deviceType,
             bitrate = prefs[Keys.BITRATE] ?: defaults.bitrate,
             normalisationDisabled = prefs[Keys.NORMALISATION_DISABLED] ?: defaults.normalisationDisabled,
@@ -181,7 +183,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateGoLibrespotConfig(transform: (GoLibrespotConfig) -> GoLibrespotConfig) {
         context.dataStore.edit { prefs ->
             val existing = GoLibrespotConfig(
-                deviceName = prefs[Keys.DEVICE_NAME] ?: GoLibrespotConfig().deviceName,
+                deviceName = prefs[Keys.DEVICE_NAME] ?: defaultDeviceName,
                 deviceType = prefs[Keys.DEVICE_TYPE]?.let { DeviceType.fromWireValue(it) } ?: GoLibrespotConfig().deviceType,
                 bitrate = prefs[Keys.BITRATE] ?: GoLibrespotConfig().bitrate,
                 normalisationDisabled = prefs[Keys.NORMALISATION_DISABLED] ?: GoLibrespotConfig().normalisationDisabled,

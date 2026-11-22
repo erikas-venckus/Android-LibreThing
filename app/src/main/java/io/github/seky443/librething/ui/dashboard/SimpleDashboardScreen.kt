@@ -753,6 +753,13 @@ fun SimpleDashboardScreen(
             )
         }
         }
+        if (isLandscape) {
+            Box(Modifier.align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))) {
+                CornerIconButton(Icons.Filled.Settings, stringResource(R.string.content_desc_settings),
+                    MaterialTheme.colorScheme.onSurface, onClick = onOpenSettings)
+            }
+        }
     }
     }
     }
@@ -1349,9 +1356,8 @@ private fun ColumnScope.NowPlayingInfoAndControls(
         stretchFullWidth = isLandscape && landscapeStretchTransportRowEnabled,
     )
 
-    // Landscape-only hide takes out the whole row, Settings included -- portrait is always
-    // one rotation away, so it stays reachable rather than needing a separate escape hatch.
-    if (!(isLandscape && hideIconRowInLandscapeEnabled)) {
+    // Landscape keeps a separate settings gear even when this control row is hidden.
+    if (!isLandscape || (!hideIconRowInLandscapeEnabled && isServiceRunning)) {
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(
@@ -1635,4 +1641,3 @@ private fun ConnectionState.idleSubtitle(): String = when (this) {
     ConnectionState.Playing -> stringResource(R.string.connection_state_playing)
     is ConnectionState.Error -> message
 }
-

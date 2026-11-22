@@ -85,6 +85,7 @@ import io.github.seky443.librething.R
 import io.github.seky443.librething.service.model.ConnectionState
 import io.github.seky443.librething.service.model.TrackInfo
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
@@ -636,7 +637,13 @@ internal fun VolumeSlider(
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
             }
         },
-        onValueChangeFinished = { dragFraction?.let { onVolumeChange((it * volMax).toInt()) } },
+        onValueChangeFinished = {
+            dragFraction?.let {
+                val target = if (it <= 0f || volMax <= 0) 0 else (it * volMax).roundToInt().coerceAtLeast(1)
+                dragFraction = null
+                onVolumeChange(target)
+            }
+        },
         colors = SliderDefaults.colors(
             thumbColor = accentColor,
             activeTrackColor = accentColor,
