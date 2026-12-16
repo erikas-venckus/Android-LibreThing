@@ -90,18 +90,20 @@ if [ ! -x "$VCPKG_DIR/vcpkg" ]; then
 fi
 
 # ABI -> (Go GOARCH, Go GOARM if any, vcpkg triplet, NDK clang target triple)
-abi_goarch() { case "$1" in arm64-v8a) echo arm64 ;; armeabi-v7a) echo arm ;; x86_64) echo amd64 ;; esac; }
+abi_goarch() { case "$1" in arm64-v8a) echo arm64 ;; armeabi-v7a) echo arm ;; x86_64) echo amd64 ;; x86) echo 386 ;; esac; }
 abi_goarm() { case "$1" in armeabi-v7a) echo 7 ;; *) echo "" ;; esac; }
-abi_vcpkg_triplet() { case "$1" in arm64-v8a) echo arm64-android ;; armeabi-v7a) echo arm-neon-android ;; x86_64) echo x64-android ;; esac; }
+abi_vcpkg_triplet() { case "$1" in arm64-v8a) echo arm64-android ;; armeabi-v7a) echo arm-neon-android ;; x86_64) echo x64-android ;; x86) echo x86-android ;; esac; }
 abi_clang_target() { case "$1" in
   arm64-v8a) echo aarch64-linux-android ;;
   armeabi-v7a) echo armv7a-linux-androideabi ;;
   x86_64) echo x86_64-linux-android ;;
+  x86) echo i686-linux-android ;;
 esac; }
 
 ABIS=("$@")
 if [ ${#ABIS[@]} -eq 0 ]; then
-  ABIS=(arm64-v8a armeabi-v7a x86_64)
+  # Every ABI app/build.gradle.kts packages an APK for.
+  ABIS=(arm64-v8a armeabi-v7a x86_64 x86)
 fi
 
 for ABI in "${ABIS[@]}"; do

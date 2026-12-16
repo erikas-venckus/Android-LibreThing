@@ -16,8 +16,8 @@ android {
         applicationId = "io.github.seky443.librething"
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 15
+        versionName = "1.5.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,7 +25,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".clock"
-            versionNameSuffix = ".2"
+            versionNameSuffix = ".1"
         }
         release {
             optimization {

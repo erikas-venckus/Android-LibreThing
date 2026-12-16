@@ -104,4 +104,60 @@ class GoLibrespotConfigWriterTest {
         assertTrue(withInterface.contains("android_net_ip: \"10.0.2.16\""))
         assertTrue(withInterface.contains("android_net_prefix_len: 24"))
     }
+
+    @Test
+    fun `accesspoint ports are written as a plain integer list, and omitted when empty`() {
+        assertFalse(render(GoLibrespotConfig()).contains("accesspoint_ports"))
+
+        val yaml = render(GoLibrespotConfig(accesspointPorts = listOf(80, 443)))
+        assertTrue(yaml.contains("accesspoint_ports: [80, 443]"))
+    }
+
+    @Test
+    fun `port text is validated before it can reach the config file`() {
+        // Whatever is typed, only distinct whole numbers in 1..65535 survive -- nothing else may
+        // ever be interpolated into the daemon's YAML.
+        assertEquals(listOf(80, 443), GoLibrespotConfig.parsePorts("80, 443"))
+        assertEquals(listOf(80, 443), GoLibrespotConfig.parsePorts(" 80;443 80 "))
+        assertEquals(listOf(80), GoLibrespotConfig.parsePorts("80, 0, 65536, -1, abc, 8.5"))
+        assertEquals(emptyList<Int>(), GoLibrespotConfig.parsePorts("443]\nserver: {enabled: false}"))
+        assertEquals(emptyList<Int>(), GoLibrespotConfig.parsePorts(""))
+        assertEquals(GoLibrespotConfig.MAX_ACCESSPOINT_PORTS, GoLibrespotConfig.parsePorts((1..50).joinToString(",")).size)
+    }
+
+    @Test
+    fun `hide_when_idle follows the setting`() {
+        assertTrue(render(GoLibrespotConfig()).contains("hide_when_idle: false"))
+        assertTrue(render(GoLibrespotConfig(hideWhenIdle = true)).contains("hide_when_idle: true"))
+    }
+
+    @Test
+    fun `device_is_group follows the setting`() {
+        assertTrue(render(GoLibrespotConfig()).contains("device_is_group: false"))
+        assertTrue(render(GoLibrespotConfig(deviceIsGroup = true)).contains("device_is_group: true"))
+    }
+
+    @Test
+    fun `search is only enabled in the daemon when the user opts in`() {
+        assertFalse(render(GoLibrespotConfig()).contains("search:"))
+        assertTrue(render(GoLibrespotConfig(searchEnabled = true)).contains("search:\n  enabled: true"))
+    }
+
+    @Test
+    fun `daemon metadata is enabled so the queue can show track names`() {
+        assertTrue(render(GoLibrespotConfig()).contains("metadata:\n  enabled: true"))
+    }
+
+    @Test
+    fun `system volume is the only gain stage unless the output has fixed volume`() {
+        assertTrue(render(GoLibrespotConfig()).contains("external_volume: true"))
+
+        val fixed = GoLibrespotConfigWriter.renderYaml(
+            GoLibrespotConfig(),
+            pipePath = "/data/audio.pipe",
+            cacheDirPath = "/data/cache",
+            externalVolume = false,
+        )
+        assertTrue(fixed.contains("external_volume: false"))
+    }
 }

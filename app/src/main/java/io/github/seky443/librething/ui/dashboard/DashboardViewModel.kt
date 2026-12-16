@@ -3,16 +3,27 @@ package io.github.seky443.librething.ui.dashboard
 import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.seky443.librething.GoLibrespotApplication
+import io.github.seky443.librething.R
 import io.github.seky443.librething.data.DashboardBackgroundStyle
+import io.github.seky443.librething.data.PanelSection
+import io.github.seky443.librething.data.SymmetricDisplayMode
+import io.github.seky443.librething.service.ClockSoloist
 import io.github.seky443.librething.service.SpotifyConnectService
 import io.github.seky443.librething.service.SpotifyConnectServiceState
+import io.github.seky443.librething.service.model.BrowseItem
+import io.github.seky443.librething.service.model.BrowseKind
+import io.github.seky443.librething.service.model.ConnectDevices
 import io.github.seky443.librething.service.model.ConnectionState
+import io.github.seky443.librething.service.model.PlayQueue
+import io.github.seky443.librething.service.model.SearchOutcome
 import io.github.seky443.librething.service.model.DeviceAuthPrompt
 import io.github.seky443.librething.service.model.LogEntry
 import io.github.seky443.librething.service.model.TrackInfo
+import io.github.seky443.librething.util.AmbientDarkness
 import io.github.seky443.librething.util.UpdateChecker
 import io.github.seky443.librething.util.UpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -27,10 +38,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DashboardViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = (application as GoLibrespotApplication).settingsRepository
+
+    /** Whether search, the queue, playlists and other devices work: Soloist offers none of them. */
+    val panelsAvailable = !ClockSoloist.isInstalled(application)
 
     // On a natural end-of-track auto-advance, the daemon emits a "not_playing" event for the
     // finished track *before* it has anything loaded for the next one, which the app maps to
@@ -65,6 +80,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val volume: StateFlow<Pair<Int, Int>> = SpotifyConnectServiceState.volume
     val localDeviceVolumeFraction: StateFlow<Float?> = SpotifyConnectServiceState.localDeviceVolumeFraction
     val isServiceRunning: StateFlow<Boolean> = SpotifyConnectServiceState.isServiceRunning
+    val queue: StateFlow<PlayQueue?> = SpotifyConnectServiceState.queue
+    val connectDevices: StateFlow<ConnectDevices?> = SpotifyConnectServiceState.connectDevices
     val logs: StateFlow<List<LogEntry>> = SpotifyConnectServiceState.logs
     val volumeSliderEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.volumeSliderEnabled }
@@ -86,11 +103,45 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val fullscreenModeEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.fullscreenModeEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val mergedPanelSections: StateFlow<Set<PanelSection>> = settingsRepository.appPreferences
+        .map { it.mergedPanelSections }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    // A controller-only server (the screensaver's) has nothing but the other devices to show.
+    val remoteNowPlayingEnabled: StateFlow<Boolean> = combine(
+        settingsRepository.appPreferences.map { it.remoteNowPlayingEnabled },
+        SpotifyConnectServiceState.controllerOnly,
+    ) { enabled, controllerOnly -> enabled || controllerOnly }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    /** Non-null while the simple dashboard stands in as the remote of another device. */
+    val remotePlayback: StateFlow<RemotePlayback?> = combine(
+        SpotifyConnectServiceState.connectDevices,
+        SpotifyConnectServiceState.connectionState,
+        settingsRepository.appPreferences,
+        SpotifyConnectServiceState.controllerOnly,
+    ) { cluster, state, prefs, controllerOnly ->
+        // A controller-only server has nothing of its own to show.
+        if ((prefs.remoteNowPlayingEnabled || controllerOnly) && !prefs.nerdModeEnabled) remotePlaybackOf(cluster, state) else null
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val symmetricDisplayMode: StateFlow<SymmetricDisplayMode?> = settingsRepository.appPreferences
+        .map { it.activeSymmetricDisplayMode }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val hideConsoleButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.hideConsoleButtonEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val hideFakeSleepButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.hideFakeSleepButtonEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val hideDisconnectButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.hideDisconnectButtonEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val hideQueueButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.hideQueueButtonEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val hideDevicesButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.hideDevicesButtonEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val hideSearchButtonEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.hideSearchButtonEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val hideIconRowInLandscapeEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.hideIconRowInLandscapeEnabled }
@@ -118,6 +169,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val gestureTransitionShowConsoleEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.gestureTransitionShowConsoleEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val skipButtonAnimationEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.skipButtonAnimationEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val previousAlwaysSkips: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.previousAlwaysSkips }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val gestureTransitionRoundedCoverEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.gestureTransitionRoundedCoverEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -139,6 +196,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val grayscaleFilterEndMinutes: StateFlow<Int> = settingsRepository.appPreferences
         .map { it.grayscaleFilterEndMinutes }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 6 * 60)
+    val redLightDarkLux: StateFlow<Int> = settingsRepository.appPreferences
+        .map { it.redLightDarkLux }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AmbientDarkness.DEFAULT_THRESHOLD_LUX)
+    val redLightInDarkEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
+        .map { it.redLightInDarkEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val redLightFilterEnabled: StateFlow<Boolean> = settingsRepository.appPreferences
         .map { it.redLightFilterEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -205,28 +268,120 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // dispatched off Dispatchers.IO so they don't run on the Compose UI thread, which would
     // throw NetworkOnMainThreadException -- uncaught, since that's a RuntimeException, not
     // the IOException the client itself catches.
-    fun playPause() = viewModelScope.launch(Dispatchers.IO) { SpotifyConnectServiceState.playPause() }
-    fun next() = viewModelScope.launch(Dispatchers.IO) { SpotifyConnectServiceState.next() }
-    fun previous() = viewModelScope.launch(Dispatchers.IO) { SpotifyConnectServiceState.previous() }
-    fun setVolume(value: Int) = viewModelScope.launch(Dispatchers.IO) {
-        SpotifyConnectServiceState.setVolumeFromUi(value, SpotifyConnectServiceState.volume.value.second)
+    fun playPause() = control(
+        remote = { SpotifyConnectServiceState.commandDevice(it.deviceId, if (it.isPlaying) "pause" else "resume") },
+        local = { SpotifyConnectServiceState.playPause() },
+    )
+    fun next() = control(
+        remote = { SpotifyConnectServiceState.commandDevice(it.deviceId, "skip_next") },
+        local = { SpotifyConnectServiceState.next() },
+    )
+    fun previous() = control(
+        remote = { SpotifyConnectServiceState.commandDevice(it.deviceId, "skip_prev") },
+        local = { SpotifyConnectServiceState.previous() },
+    )
+    /** [value] is on the scale of whichever volume the screen shows. */
+    fun setVolume(value: Int) = control(
+        remote = { SpotifyConnectServiceState.setDeviceVolume(it.deviceId, value) },
+        local = { SpotifyConnectServiceState.setVolumeCommand(value) },
+    )
+    fun seek(positionMs: Long) = control(
+        remote = { SpotifyConnectServiceState.seekDevice(it.deviceId, positionMs) },
+        local = { SpotifyConnectServiceState.seek(positionMs) },
+    )
+
+    /** Acts on the other device while the main screen shows its playback, else on this one. */
+    private fun control(remote: (RemotePlayback) -> Boolean, local: () -> Unit) = viewModelScope.launch {
+        val shown = remotePlayback.value
+        val ok = withContext(Dispatchers.IO) {
+            if (shown != null) {
+                remote(shown)
+            } else {
+                local()
+                true
+            }
+        }
+        if (!ok) Toast.makeText(getApplication<Application>(), R.string.devices_command_failed, Toast.LENGTH_SHORT).show()
     }
-    fun seek(positionMs: Long) = viewModelScope.launch(Dispatchers.IO) { SpotifyConnectServiceState.seek(positionMs) }
     fun clearLogs() = SpotifyConnectServiceState.clearLogs()
 
-    /** Shows the black-screen overlay if permitted, otherwise sends the user to grant it. */
+    /** The queue sheet is open/closed: while open the service keeps [queue] current as the daemon
+     * reports changes, and an initial fetch fills it right away. */
+    fun setQueueObserved(observed: Boolean) {
+        SpotifyConnectServiceState.queueObserved = observed
+        if (observed) refreshQueue()
+    }
+
+    suspend fun search(kind: BrowseKind, query: String): SearchOutcome =
+        withContext(Dispatchers.IO) { SpotifyConnectServiceState.search(kind, query) }
+
+    suspend fun libraryPlaylists(): List<BrowseItem>? =
+        withContext(Dispatchers.IO) { SpotifyConnectServiceState.libraryPlaylists() }
+
+    // The callbacks below run on the main thread.
+
+    fun createPlaylist(name: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.createPlaylist(name) != null })
+    }
+
+    fun removePlaylist(uri: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.removePlaylist(uri) })
+    }
+
+    fun playUri(uri: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.playUri(uri) })
+    }
+
+    fun addToQueue(uri: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.addToQueue(uri) })
+    }
+
+    fun skipToTrack(uri: String) = viewModelScope.launch(Dispatchers.IO) { SpotifyConnectServiceState.skipTo(uri) }
+
+    fun refreshQueue() = viewModelScope.launch(Dispatchers.IO) {
+        SpotifyConnectServiceState.fetchQueue()?.let(SpotifyConnectServiceState::setQueue)
+    }
+
+    fun refreshConnectDevices() = viewModelScope.launch(Dispatchers.IO) {
+        SpotifyConnectServiceState.fetchConnectDevices()?.let(SpotifyConnectServiceState::setConnectDevices)
+    }
+
+    /** [onResult] runs on the main thread with whether Spotify accepted the move. */
+    fun transferTo(deviceId: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.transferTo(deviceId) })
+    }
+
+    /** Brings the playback of another device to this one. */
+    fun transferHere(onResult: (Boolean) -> Unit) {
+        val self = connectDevices.value?.devices?.firstOrNull { it.isSelf }
+        if (self == null) onResult(false) else transferTo(self.id, onResult)
+    }
+
+    /** [endpoint] is one of the daemon's simple transport commands: "pause", "resume",
+     * "skip_next", "skip_prev". */
+    fun commandDevice(deviceId: String, endpoint: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.commandDevice(deviceId, endpoint) })
+    }
+
+    fun setDeviceVolume(deviceId: String, volume: Int, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        onResult(withContext(Dispatchers.IO) { SpotifyConnectServiceState.setDeviceVolume(deviceId, volume) })
+    }
+
+    /** Set while this view model's screen is the screensaver, which has to blank itself: the
+     * overlay would sit underneath it. */
+    var screensaverSleep: (() -> Unit)? = null
+
+    /** Covers the screen with the black fake-sleep screen. */
     fun fakeSleep() {
-        val context = getApplication<Application>()
-        if (BlackScreenOverlayController.canShow(context)) {
-            BlackScreenOverlayController.show(
-                context,
-                wakeOnSingleTap = fakeSleepSingleTapWakeEnabled.value,
-                gestureControlsEnabled = gestureControlsEnabled.value,
-                gestureHapticIntensity = gestureHapticIntensity.value,
-            )
-        } else {
-            BlackScreenOverlayController.requestPermission(context)
+        screensaverSleep?.let {
+            it()
+            return
         }
+        BlackScreenOverlayController.show(
+            wakeOnSingleTap = fakeSleepSingleTapWakeEnabled.value,
+            gestureControlsEnabled = gestureControlsEnabled.value,
+            gestureHapticIntensity = gestureHapticIntensity.value,
+        )
     }
 
     private companion object {

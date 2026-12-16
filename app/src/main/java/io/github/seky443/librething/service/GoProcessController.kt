@@ -1,6 +1,7 @@
 package io.github.seky443.librething.service
 
 import android.content.Context
+import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import io.github.seky443.librething.data.GoLibrespotConfig
@@ -37,7 +38,7 @@ class GoProcessController(
     // restarted the service on its own.
     @Volatile private var stopRequested = false
 
-    val isRunning: Boolean get() = process?.isAlive == true
+    val isRunning: Boolean get() = process?.isStillRunning() == true
 
     fun start(config: GoLibrespotConfig, initialVolumeSteps: Int) {
         if (isRunning) return
@@ -105,7 +106,7 @@ class GoProcessController(
         stopRequested = true
         running.destroy()
         thread(isDaemon = true) {
-            if (!running.waitFor(3, TimeUnit.SECONDS)) {
+            if (!running.awaitExit(EXIT_TIMEOUT_MILLIS)) {
                 killForcibly(running)
             }
         }
@@ -132,11 +133,32 @@ class GoProcessController(
         if (pid != null) {
             runCatching { Os.kill(pid, OsConstants.SIGKILL) }
         } else {
-            process.destroyForcibly()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) process.destroyForcibly() else process.destroy()
         }
     }
 
+    // Process.isAlive, the timed waitFor() and destroyForcibly() only exist from Android 8.
+    private fun Process.isStillRunning(): Boolean = try {
+        exitValue()
+        false
+    } catch (e: IllegalThreadStateException) {
+        true
+    }
+
+    /** Waits up to [timeoutMillis] for the process to end; true if it did. */
+    private fun Process.awaitExit(timeoutMillis: Long): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (isStillRunning()) {
+            if (System.nanoTime() >= deadline) return false
+            Thread.sleep(EXIT_POLL_MILLIS)
+        }
+        return true
+    }
+
     internal companion object {
+        private const val EXIT_TIMEOUT_MILLIS = 3_000L
+        private const val EXIT_POLL_MILLIS = 50L
+
         // logrus TextFormatter, non-TTY output: time="..." level=info msg="..." [key=value ...]
         private val FIELD_REGEX = Regex("""(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))""")
 

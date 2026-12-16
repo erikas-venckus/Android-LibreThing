@@ -1,5 +1,6 @@
 package io.github.seky443.librething.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
@@ -13,6 +14,7 @@ import okhttp3.*
 import org.json.JSONObject
 
 /** Spotify's separately provisioned ARM receiver, supervised by the foreground service. */
+@SuppressLint("NewApi") // Only ever provisioned on the clock, which runs Android 9.
 internal class ClockSoloist(private val context: Context, private val scope: CoroutineScope) : PlaybackControls {
     companion object {
         fun isInstalled(context: Context) = File(context.filesDir, "soloist/enabled").isFile
@@ -182,8 +184,12 @@ internal class ClockSoloist(private val context: Context, private val scope: Cor
     override fun pause() = command("pause")
     override fun playPause() = if (state.connectionState.value == ConnectionState.Playing) pause() else resume()
     override fun next() = command("skip_next")
-    override fun previous() = command("skip_prev")
-    override fun setVolume(value: Int) = volume.setStep(value)
+    // Soloist decides by itself whether Previous rewinds or skips.
+    override fun previous(allowSeeking: Boolean) = command("skip_prev")
+    override fun setVolume(value: Int): Boolean {
+        volume.setStep(value)
+        return true
+    }
     override fun seek(positionMs: Long) = command("seek", "position_ms", positionMs)
 
     @Synchronized fun close() {

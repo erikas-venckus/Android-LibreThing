@@ -1,71 +1,83 @@
 package io.github.seky443.librething.ui.dashboard
 
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Dialog
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat
-import android.net.Uri
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
-import android.provider.Settings
 import android.os.VibrationEffect
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import androidx.core.view.ViewCompat
+import androidx.activity.ComponentDialog
+import androidx.activity.addCallback
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.seky443.librething.GoLibrespotApplication
 import io.github.seky443.librething.service.SpotifyConnectServiceState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure-black, whole-screen "fake sleep" overlay to protect OLED panels from burn-in while the
- * service keeps running underneath. Added as a system overlay window (`SYSTEM_ALERT_WINDOW` /
- * "display over other apps") rather than rendered inside the Activity's own Compose tree: an
- * in-app view only ever covers the content area between the status and navigation bars, and
- * disappears the moment the Activity isn't on top -- neither is acceptable for something meant
- * to look like the screen is off. A real overlay window covers the entire display, including
- * the system bars and any display cutout, and keeps showing even if the app is backgrounded.
+ * Pure-black, whole-screen "fake sleep" cover to protect OLED panels from burn-in while the
+ * service keeps running underneath. Shown as a full-screen dialog window of the app's own activity
+ * rather than rendered inside the Activity's Compose tree: an in-app view only ever covers the
+ * content area between the status and navigation bars, and sits underneath any sheet or dialog the
+ * app has open -- neither is acceptable for something meant to look like the screen is off. A
+ * dialog window covers the entire display, including the system bars and any display cutout, and
+ * stacks above whatever else the activity has open. It belongs to the activity, so unlike a
+ * "display over other apps" overlay it needs no permission, and it can't show over other apps.
  *
- * A singleton (like [io.github.seky443.librething.service.SpotifyConnectServiceState]):
- * the overlay is a system-level resource independent of any one Activity/ViewModel instance,
- * so its lifecycle shouldn't be tied to either.
+ * A singleton (like [io.github.seky443.librething.service.SpotifyConnectServiceState]): what is
+ * on screen is independent of any one ViewModel instance. The activity registers itself with
+ * [attach] and [detach].
  */
 object BlackScreenOverlayController {
-    private var windowManager: WindowManager? = null
-    private var overlayView: View? = null
+    // All three are let go in detach(), which MainActivity calls from onDestroy.
+    @SuppressLint("StaticFieldLeak") private var activity: Activity? = null
+    @SuppressLint("StaticFieldLeak") private var cover: Dialog? = null
+    @SuppressLint("StaticFieldLeak") private var coverView: View? = null
 
     // Fire-and-forget, same as SpotifyConnectServiceState.playPause()/next()/previous()'s other
     // callers (see DashboardViewModel) -- those are synchronous blocking network calls, so they
     // need to run off the touch-handling thread regardless of caller.
     private val gestureScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val isShowing: Boolean get() = overlayView != null
+    val isShowing: Boolean get() = cover != null
 
-    fun canShow(context: Context): Boolean = Settings.canDrawOverlays(context)
+    /** Whether there is an activity to cover; false only while the app has no screen. */
+    val canShow: Boolean get() = activity != null
 
-    /** Opens the system settings screen to grant "display over other apps" for this app. */
-    fun requestPermission(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+    /** The activity [show] covers, from its creation to [detach]. */
+    fun attach(activity: Activity) {
+        this.activity = activity
+    }
+
+    fun detach(activity: Activity) {
+        if (this.activity !== activity) return
+        cover?.dismiss()
+        cover = null
+        coverView = null
+        this.activity = null
     }
 
     /**
-     * @param animate Fades the overlay in instead of cutting straight to black -- used for the
+     * @param animate Fades the cover in instead of cutting straight to black -- used for the
      * automatic idle-triggered sleep (see `AppPreferences.autoSleepOnIdleEnabled` and
      * `MainActivity`), where an abrupt cut reads as a glitch; manual triggers (the fake-sleep
      * button/FAB) stay instant.
      * @param wakeOnSingleTap See `AppPreferences.fakeSleepSingleTapWakeEnabled` -- swaps the
-     * overlay's dismiss-tap gesture from double-tap (the default, harder to trigger by accident)
+     * cover's dismiss-tap gesture from double-tap (the default, harder to trigger by accident)
      * to a single tap.
      * @param gestureControlsEnabled See `AppPreferences.gestureControlsEnabled`. Whenever a
      * track is loaded at touch-down, hands swipes to playback control (skip/volume) instead of
@@ -76,64 +88,82 @@ object BlackScreenOverlayController {
      * the gesture haptics' own scale, same as [io.github.seky443.librething.ui.dashboard.MediaCard]'s copy of these gestures.
      */
     fun show(
-        context: Context,
         animate: Boolean = false,
         wakeOnSingleTap: Boolean = false,
         gestureControlsEnabled: Boolean = false,
         gestureHapticIntensity: Float = 1f,
     ) {
-        if (overlayView != null) return
+        val host = activity?.takeIf { cover == null && !it.isFinishing && !it.isDestroyed } ?: return
 
-        val appContext = context.applicationContext
-        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val appContext = host.applicationContext
         val view = buildOverlayView(appContext, wakeOnSingleTap, gestureControlsEnabled, gestureHapticIntensity)
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            // TRANSLUCENT, not OPAQUE: a fade animates this view's alpha, which needs the
-            // window itself to actually support blending during composition.
-            PixelFormat.TRANSLUCENT,
-        ).apply {
+        val dialog = ComponentDialog(host, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen)
+        // Back wakes it, like a tap would, instead of leaving the app from behind a black screen.
+        dialog.onBackPressedDispatcher.addCallback(dialog) { hide(animate = true) }
+        dialog.setCancelable(false)
+        dialog.setContentView(view)
+        dialog.window?.apply {
+            // Transparent, not black, so a fade has the app underneath to fade over.
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            WindowCompat.setDecorFitsSystemWindows(this, false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                attributes = attributes.apply {
+                    // "Always" (all edges) only exists from Android 11; before it, short edges is
+                    // what covers the cutout in portrait.
+                    layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
             }
         }
 
         if (animate) view.alpha = 0f
-        wm.addView(view, params)
-        windowManager = wm
-        overlayView = view
-        hideSystemBars(view)
+        dialog.show()
+        cover = dialog
+        coverView = view
+        addClockIfEnabled(appContext, view, dialog)
+        hideSystemBars(dialog, view)
         if (animate) view.animate().alpha(1f).setDuration(FADE_DURATION_MS).start()
     }
 
     /** @param animate See [show]'s. */
     fun hide(animate: Boolean = false) {
-        val wm = windowManager ?: return
-        val view = overlayView ?: return
-        windowManager = null
-        overlayView = null
-        if (animate) {
-            view.animate().alpha(0f).setDuration(FADE_DURATION_MS).withEndAction { wm.removeView(view) }.start()
+        val dialog = cover ?: return
+        val view = coverView
+        cover = null
+        coverView = null
+        if (animate && view != null) {
+            view.animate().alpha(0f).setDuration(FADE_DURATION_MS).withEndAction { dialog.dismiss() }.start()
         } else {
-            wm.removeView(view)
+            dialog.dismiss()
         }
     }
 
     private const val FADE_DURATION_MS = 600L
 
-    private fun overlayWindowType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+    /** The clock setting is read here rather than passed in: every way of showing the overlay
+     * wants the same one. */
+    private fun addClockIfEnabled(appContext: Context, view: View, dialog: Dialog) {
+        val repository = (appContext as GoLibrespotApplication).settingsRepository
+        CoroutineScope(Dispatchers.Main).launch {
+            val prefs = repository.appPreferences.first()
+            // Still the cover on screen? It may have been dismissed while the setting loaded.
+            if (!prefs.fakeSleepClockEnabled || cover !== dialog) return@launch
+            (view as FrameLayout).addView(
+                fakeSleepClock(appContext, prefs),
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
         }
+    }
 
-    private fun hideSystemBars(view: View) {
-        val controller = ViewCompat.getWindowInsetsController(view) ?: return
+    private fun hideSystemBars(dialog: Dialog, view: View) {
+        val window = dialog.window ?: return
+        val controller = WindowCompat.getInsetsController(window, view)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
