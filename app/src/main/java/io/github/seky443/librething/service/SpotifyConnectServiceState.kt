@@ -1,9 +1,16 @@
 package io.github.seky443.librething.service
 
+import io.github.seky443.librething.service.model.BrowseItem
+import io.github.seky443.librething.service.model.BrowseKind
+import io.github.seky443.librething.service.model.ConnectDevices
 import io.github.seky443.librething.service.model.ConnectionState
+import io.github.seky443.librething.service.model.PlayQueue
+import io.github.seky443.librething.service.model.SearchOutcome
 import io.github.seky443.librething.service.model.DeviceAuthPrompt
 import io.github.seky443.librething.service.model.LogEntry
+import io.github.seky443.librething.service.model.LogLevel
 import io.github.seky443.librething.service.model.TrackInfo
+import io.github.seky443.librething.ui.dashboard.takeOverTargetId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +31,9 @@ object SpotifyConnectServiceState {
     private val _nowPlaying = MutableStateFlow<TrackInfo?>(null)
     val nowPlaying: StateFlow<TrackInfo?> = _nowPlaying.asStateFlow()
 
-    private val _volume = MutableStateFlow(0 to 65535)
+    // The daemon's step count is always the one this app writes into its config; the daemon clamps
+    // volume writes to it, so a larger placeholder max here would pin Spotify to 100%.
+    private val _volume = MutableStateFlow(0 to GoLibrespotConfigWriter.VOLUME_STEPS)
     val volume: StateFlow<Pair<Int, Int>> = _volume.asStateFlow()
 
     /**
@@ -43,6 +52,29 @@ object SpotifyConnectServiceState {
         _localDeviceVolumeFraction.value = fraction
     }
 
+    private val _queue = MutableStateFlow<PlayQueue?>(null)
+
+    /** The play order, kept current only while something is watching it (see [queueObserved]);
+     * null until first fetched, and again whenever the daemon goes away. */
+    val queue: StateFlow<PlayQueue?> = _queue.asStateFlow()
+
+    /** True while the queue sheet is open: the daemon raises a `queue` event on every change to
+     * the play order, and re-fetching it when nobody's looking would be wasted work. */
+    @Volatile internal var queueObserved = false
+
+    internal fun setQueue(queue: PlayQueue?) {
+        _queue.value = queue
+    }
+
+    private val _connectDevices = MutableStateFlow<ConnectDevices?>(null)
+
+    /** The account's Connect cluster as last reported by the daemon, null while unknown. */
+    val connectDevices: StateFlow<ConnectDevices?> = _connectDevices.asStateFlow()
+
+    internal fun setConnectDevices(devices: ConnectDevices?) {
+        _connectDevices.value = devices
+    }
+
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
@@ -56,25 +88,34 @@ object SpotifyConnectServiceState {
         _deviceAuthPrompt.value = prompt
     }
 
+    private val _controllerOnly = MutableStateFlow(false)
+
+    /** The running (or starting) server is only a controller: hidden from other apps' device
+     * lists and without a visible notification, started for the screensaver. */
+    val controllerOnly: StateFlow<Boolean> = _controllerOnly.asStateFlow()
+
+    internal fun setControllerOnly(value: Boolean) {
+        _controllerOnly.value = value
+    }
+
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
 
-    @Volatile private var apiClient: PlaybackControls? = null
+    @Volatile private var controls: PlaybackControls? = null
 
-    /** Set by [DeviceVolumeBridge] while it's running; lets [setVolumeFromUi] mirror an
-     * app-originated volume change onto `STREAM_MUSIC` without this object needing a
-     * [android.content.Context] of its own. Null while no [SpotifyConnectService] instance is
-     * alive, in which case [setVolumeFromUi] just skips the mirror -- there's no stream to sync
-     * to anyway. */
-    @Volatile internal var localVolumeSync: ((value: Int, max: Int) -> Unit)? = null
+    /** Search, the queue and other devices need go-librespot; null while Soloist is playing. */
+    private val apiClient get() = controls as? GoLibrespotApiClient
 
     internal fun attach(client: PlaybackControls?) {
-        apiClient = client
+        controls = client
         _isServiceRunning.value = client != null
         if (client == null) {
+            _controllerOnly.value = false
             _connectionState.value = ConnectionState.Idle
             _nowPlaying.value = null
             _deviceAuthPrompt.value = null
+            _queue.value = null
+            _connectDevices.value = null
         }
     }
 
@@ -113,29 +154,56 @@ object SpotifyConnectServiceState {
         value = transform(value)
     }
 
-    fun playPause() = apiClient?.playPause()
-    fun resume() = apiClient?.resume()
-    fun pause() = apiClient?.pause()
-    fun next() = apiClient?.next()
-    fun previous() = apiClient?.previous()
-    fun setVolumeCommand(value: Int) = apiClient?.setVolume(value)
+    fun playPause() = controls?.playPause()
+    fun resume() = controls?.resume()
 
-    /**
-     * Same as [setVolumeCommand], but also mirrors the change onto the device's own
-     * `STREAM_MUSIC` volume -- for a change that originates from this app's own on-screen
-     * slider. [DeviceVolumeBridge] already syncs the other direction (hardware/Bluetooth key
-     * presses -> remote), but deliberately never mirrors a *remote*-driven change (another
-     * Spotify Connect client, or the daemon's own reported volume) back onto `STREAM_MUSIC` --
-     * see its kdoc for why (rounding-induced audible correction jumps on a round trip). This
-     * app's own slider isn't a round trip, though: it's the same local user gesture, so mirroring
-     * it here immediately has no such delay to introduce a jump. Without this, dragging the
-     * in-app slider never touched `STREAM_MUSIC` at all, so it silently drifted out of sync with
-     * whatever the system volume UI (or another app sharing `STREAM_MUSIC`) showed.
-     */
-    fun setVolumeFromUi(value: Int, max: Int) {
-        apiClient?.setVolume(value)
-        localVolumeSync?.invoke(value, max)
+    /** Play from outside the app (a speaker's or headset's button): when the session sits on another
+     * device the daemon has nothing to resume, so move it here and start playing; else resume. */
+    fun resumeOrTakeOver() {
+        val client = controls ?: return
+        if (client !is GoLibrespotApiClient || !takeOver(client)) {
+            appendLog(LogEntry(LogLevel.INFO, "Play button: this device holds the session, resuming"))
+            client.resume()
+        }
     }
 
-    fun seek(positionMs: Long) = apiClient?.seek(positionMs)
+    /** A pause key reaches a silent device when the speaker's toggle thinks it is playing; if the
+     * session is elsewhere that press still means "play here". Does nothing otherwise. */
+    fun takeOverIfElsewhere() {
+        takeOver(apiClient ?: return)
+    }
+
+    /** Moves the session here when it is elsewhere; false when it isn't or Spotify refused. */
+    private fun takeOver(client: GoLibrespotApiClient): Boolean {
+        val self = takeOverTargetId(client.getConnectDevices(), connectionState.value) ?: return false
+        val moved = client.connectTransfer(self)
+        appendLog(LogEntry(LogLevel.INFO, "Play button: moving the session here ${if (moved) "worked" else "failed"}"))
+        return moved
+    }
+    fun pause() = controls?.pause()
+    fun next() = controls?.next()
+    fun skipTo(uri: String) = apiClient?.skipTo(uri)
+    /** Whether Previous may rewind a track that's played for a few seconds instead of always going
+     * back a track; kept in sync with the "Previous always skips back" setting by the service. */
+    @Volatile internal var previousAllowsSeeking = true
+
+    fun previous() = controls?.previous(allowSeeking = previousAllowsSeeking)
+    /** Sets the daemon's volume (0..[VolumeMath.REMOTE_STEPS]); true when it was accepted. */
+    fun setVolumeCommand(value: Int): Boolean = controls?.setVolume(value) ?: false
+
+    fun seek(positionMs: Long) = controls?.seek(positionMs)
+
+    // Blocking like the rest of these -- call off the main thread.
+    fun search(kind: BrowseKind, query: String): SearchOutcome = apiClient?.search(kind, query) ?: SearchOutcome.Failed
+    fun libraryPlaylists(): List<BrowseItem>? = apiClient?.getLibraryPlaylists()
+    fun createPlaylist(name: String): String? = apiClient?.createPlaylist(name)
+    fun removePlaylist(uri: String): Boolean = apiClient?.removePlaylist(uri) ?: false
+    fun playUri(uri: String): Boolean = apiClient?.play(uri) ?: false
+    fun addToQueue(uri: String): Boolean = apiClient?.addToQueue(uri) ?: false
+    fun fetchQueue(): PlayQueue? = apiClient?.getQueue()
+    fun fetchConnectDevices(): ConnectDevices? = apiClient?.getConnectDevices()
+    fun transferTo(deviceId: String, paused: Boolean = false): Boolean = apiClient?.connectTransfer(deviceId, paused) ?: false
+    fun commandDevice(deviceId: String, endpoint: String): Boolean = apiClient?.connectCommand(deviceId, endpoint) ?: false
+    fun seekDevice(deviceId: String, positionMs: Long): Boolean = apiClient?.connectSeek(deviceId, positionMs) ?: false
+    fun setDeviceVolume(deviceId: String, volume: Int): Boolean = apiClient?.connectSetVolume(deviceId, volume) ?: false
 }

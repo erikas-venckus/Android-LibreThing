@@ -11,10 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import android.os.PowerManager
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import io.github.seky443.librething.MainActivity
@@ -33,10 +36,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 
 /**
@@ -49,6 +53,7 @@ class SpotifyConnectService : LifecycleService() {
 
     companion object {
         private const val CHANNEL_ID = "spotify_connect_service"
+        private const val QUIET_CHANNEL_ID = "spotify_connect_service_quiet"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_STOP = "io.github.seky443.librething.action.STOP"
         const val ACTION_PLAY_PAUSE = "io.github.seky443.librething.action.PLAY_PAUSE"
@@ -77,8 +82,16 @@ class SpotifyConnectService : LifecycleService() {
         // on this slow cadence once startup succeeds catches that case too.
         private const val HEALTH_CHECK_INTERVAL_MILLIS = 30_000L
         private const val HEALTH_CHECK_FAILURE_THRESHOLD = 3
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, SpotifyConnectService::class.java))
+        /** @param controllerOnly Run as a controller only (see [SpotifyConnectServiceState.controllerOnly]). */
+        fun start(context: Context, controllerOnly: Boolean = false) {
+            // Read by onCreate, which runs before the intent could carry it.
+            SpotifyConnectServiceState.setControllerOnly(controllerOnly)
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, SpotifyConnectService::class.java))
+            } catch (e: IllegalStateException) {
+                SpotifyConnectServiceState.setControllerOnly(false)
+                throw e
+            }
         }
 
         fun stop(context: Context) {
@@ -101,6 +114,7 @@ class SpotifyConnectService : LifecycleService() {
     // GoLibrespotApiClient calls the Dashboard UI uses, and lets a paired speaker's own volume
     // controls reach the daemon -- see GoLibrespotPlayer and DeviceVolumeBridge.
     private var mediaSession: MediaSession? = null
+    @Volatile private var quietNotification = false
     private var player: GoLibrespotPlayer? = null
     private var volumeBridge: DeviceVolumeBridge? = null
     private var bluetoothConnectionWatcher: BluetoothConnectionWatcher? = null
@@ -108,6 +122,9 @@ class SpotifyConnectService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settingsRepository = SettingsRepository(applicationContext)
+        // Read before the first notification is posted, so a quiet one never flashes in its usual form.
+        quietNotification = SpotifyConnectServiceState.controllerOnly.value ||
+            runBlocking { settingsRepository.appPreferences.first().quietNotificationEnabled }
         createNotificationChannel()
         setupMediaSession()
         startForeground(NOTIFICATION_ID, buildNotification(ConnectionState.Starting, null))
@@ -119,6 +136,11 @@ class SpotifyConnectService : LifecycleService() {
         bluetoothConnectionWatcher = BluetoothConnectionWatcher(applicationContext).also { it.start() }
         launchDaemon()
         observeStateForNotification()
+        lifecycleScope.launch {
+            settingsRepository.appPreferences.collect {
+                SpotifyConnectServiceState.previousAllowsSeeking = !it.previousAlwaysSkips
+            }
+        }
     }
 
     private fun setupMediaSession() {
@@ -130,6 +152,25 @@ class SpotifyConnectService : LifecycleService() {
         )
         mediaSession = MediaSession.Builder(this, goPlayer)
             .setSessionActivity(sessionActivity)
+            .setCallback(object : MediaSession.Callback {
+                // The Play/Pause keys of a speaker or headset, only (the screen and notification
+                // buttons don't come through here). While nothing plays here they move the session
+                // to this device and start it: a speaker's toggle sends Pause when it still thinks
+                // the music is on, which a silent device has nothing to pause for anyway.
+                @androidx.annotation.OptIn(UnstableApi::class)
+                override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
+                    val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+                    val pause = key.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE
+                    val play = key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    if (!(pause || play) || SpotifyConnectServiceState.connectionState.value == ConnectionState.Playing) return false
+                    if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            if (pause) SpotifyConnectServiceState.takeOverIfElsewhere() else SpotifyConnectServiceState.resumeOrTakeOver()
+                        }
+                    }
+                    return true
+                }
+            })
             .build()
     }
 
@@ -164,6 +205,7 @@ class SpotifyConnectService : LifecycleService() {
                 return@launch
             }
             val config = settingsRepository.goLibrespotConfig.first()
+                .let { if (SpotifyConnectServiceState.controllerOnly.value) it.copy(hideWhenIdle = true) else it }
             val initialVolumeSteps = (settingsRepository.lastVolumeFraction.first() * GoLibrespotConfigWriter.VOLUME_STEPS)
                 .roundToInt()
 
@@ -224,12 +266,21 @@ class SpotifyConnectService : LifecycleService() {
      */
     private suspend fun waitForLogin(client: GoLibrespotApiClient, watchPairingCode: Boolean) {
         var attempt = 0
+        var announcedReady = false
         while (apiClient === client) {
             if (watchPairingCode) {
                 val auth = client.getAuthCode()
                 SpotifyConnectServiceState.setDeviceAuthPrompt((auth as? AuthCodeResult.Pending)?.prompt)
             }
-            when (val result = client.getStatusResult()) {
+            val result = client.getStatusResult()
+            if (result != StatusResult.Unreachable && !announcedReady) {
+                // The daemon takes volume writes from here on (even with no session, even during
+                // login): hand the phone's current level to it before any daemon volume may flow
+                // back onto the stream -- see DeviceVolumeBridge.
+                announcedReady = true
+                volumeBridge?.onDaemonReady()
+            }
+            when (result) {
                 is StatusResult.Active -> {
                     // Only a real session resets the crash budget, same as before: a daemon that
                     // answers 204 and then keeps crashing during login must still run out of it.
@@ -331,8 +382,13 @@ class SpotifyConnectService : LifecycleService() {
                 SpotifyConnectServiceState.setNowPlaying(null)
             }
             PlayerEvent.Active -> refreshConnectionStateFromStatus()
-            is PlayerEvent.Volume -> SpotifyConnectServiceState.setVolume(event.value, event.max)
+            is PlayerEvent.Volume -> {
+                SpotifyConnectServiceState.setVolume(event.value, event.max)
+                volumeBridge?.onRemoteVolume(event.value, event.max)
+            }
             is PlayerEvent.Seek -> SpotifyConnectServiceState.updatePosition(event.positionMs, event.durationMs)
+            PlayerEvent.QueueChanged -> refreshQueueIfObserved()
+            is PlayerEvent.Cluster -> SpotifyConnectServiceState.setConnectDevices(event.devices)
         }
     }
 
@@ -343,6 +399,14 @@ class SpotifyConnectService : LifecycleService() {
      * other client was actually paused, before a later event corrected it back. Fetch the real
      * status instead of assuming, so nothing audible happens unless go-librespot says it should.
      */
+    private fun refreshQueueIfObserved() {
+        if (!SpotifyConnectServiceState.queueObserved) return
+        val client = apiClient ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            client.getQueue()?.let { SpotifyConnectServiceState.setQueue(it) }
+        }
+    }
+
     private fun refreshConnectionStateFromStatus() {
         val client = apiClient ?: return
         lifecycleScope.launch(Dispatchers.IO) {
@@ -423,6 +487,7 @@ class SpotifyConnectService : LifecycleService() {
         apiClient?.shutdown()
         // Also what ends a still-running waitForLogin loop for this launch.
         apiClient = null
+        volumeBridge?.onDaemonStopped()
         processController?.stop()
     }
 
@@ -439,7 +504,9 @@ class SpotifyConnectService : LifecycleService() {
             kotlinx.coroutines.flow.combine(
                 SpotifyConnectServiceState.connectionState,
                 SpotifyConnectServiceState.nowPlaying,
-            ) { state, track -> state to track }.collectLatest { (state, track) ->
+                settingsRepository.appPreferences.map { it.quietNotificationEnabled }.distinctUntilChanged(),
+            ) { state, track, quiet -> Triple(state, track, quiet) }.collectLatest { (state, track, quiet) ->
+                quietNotification = quiet || SpotifyConnectServiceState.controllerOnly.value
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.notify(NOTIFICATION_ID, buildNotification(state, track))
             }
@@ -455,6 +522,8 @@ class SpotifyConnectService : LifecycleService() {
     }
 
     private fun createNotificationChannel() {
+        // Channels arrived with Android 8; before it a notification is simply posted.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
@@ -462,9 +531,20 @@ class SpotifyConnectService : LifecycleService() {
         ).apply {
             description = getString(R.string.notification_channel_description)
         }
-        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        // A channel's importance can't be lowered from here once it exists, hence a second one.
+        val quietChannel = NotificationChannel(
+            QUIET_CHANNEL_ID,
+            getString(R.string.notification_channel_quiet_name),
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            description = getString(R.string.notification_channel_quiet_description)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannels(listOf(channel, quietChannel))
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun buildNotification(state: ConnectionState, track: TrackInfo?): Notification {
         val contentText = when (state) {
             ConnectionState.Idle -> getString(R.string.status_idle)
@@ -487,13 +567,26 @@ class SpotifyConnectService : LifecycleService() {
         )
         val isPlaying = state == ConnectionState.Playing
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val quiet = quietNotification
+        val builder = NotificationCompat.Builder(this, if (quiet) QUIET_CHANNEL_ID else CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_connect)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
+
+        if (quiet) {
+            // Without a media style there is no media card in the quick settings or on the lock
+            // screen; the session itself, and so a speaker's buttons, carries on.
+            builder.setPriority(NotificationCompat.PRIORITY_MIN)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setSilent(true)
+                .addAction(0, getString(R.string.action_stop), serviceAction(ACTION_STOP))
+            return builder.build()
+        }
+
+        builder
             .addAction(R.drawable.ic_media_previous, getString(R.string.action_previous), serviceAction(ACTION_PREVIOUS))
             .addAction(
                 if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,

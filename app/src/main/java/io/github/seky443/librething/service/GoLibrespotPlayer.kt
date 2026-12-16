@@ -2,6 +2,7 @@ package io.github.seky443.librething.service
 
 import android.net.Uri
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.SimpleBasePlayer.PositionSupplier
+import androidx.media3.common.util.UnstableApi
 import io.github.seky443.librething.service.model.ConnectionState
 import io.github.seky443.librething.service.model.TrackInfo
 import com.google.common.util.concurrent.Futures
@@ -29,6 +31,7 @@ import kotlinx.coroutines.launch
  * on [applicationLooper] (the main looper, since [SpotifyConnectServiceState]'s flows are
  * collected on [scope]'s default -- Main -- dispatcher).
  */
+@OptIn(UnstableApi::class)
 internal class GoLibrespotPlayer(
     looper: Looper,
     private val scope: CoroutineScope,

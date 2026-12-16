@@ -53,6 +53,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -357,6 +358,8 @@ private fun NowPlayingCard(
     }
 }
 
+private const val SEEK_REPORT_GRACE_MS = 2500L
+
 /**
  * Position advances between metadata/seek snapshots by interpolating from wall-clock time
  * rather than polling: the daemon only ever pushes a position snapshot on track change or
@@ -371,6 +374,8 @@ internal fun PlaybackProgressBar(
     isPlaying: Boolean,
     accentColor: Color,
     onSeek: (Long) -> Unit,
+    /** Told where the playback has got to, as reckoned here between the reports. */
+    onPosition: (Long) -> Unit = {},
 ) {
     val durationMs = nowPlaying.durationMs.coerceAtLeast(1L)
 
@@ -384,7 +389,11 @@ internal fun PlaybackProgressBar(
     // jump/stutter right when connecting instead of ticking smoothly through them.
     var baselinePositionMs by remember(nowPlaying.uri) { mutableLongStateOf(nowPlaying.positionMs) }
     var baselineAtMs by remember(nowPlaying.uri) { mutableLongStateOf(System.currentTimeMillis()) }
+    // Where a seek was just made and until when: the playback may take a moment to report it, and
+    // until then a report of the old position must not pull the bar back.
+    var seekGraceUntilMs by remember(nowPlaying.uri) { mutableLongStateOf(0L) }
     LaunchedEffect(nowPlaying.positionMs) {
+        if (System.currentTimeMillis() < seekGraceUntilMs) return@LaunchedEffect
         val extrapolatedNow = baselinePositionMs + (System.currentTimeMillis() - baselineAtMs)
         if (abs(nowPlaying.positionMs - extrapolatedNow) > 1500) {
             baselinePositionMs = nowPlaying.positionMs
@@ -405,6 +414,7 @@ internal fun PlaybackProgressBar(
         }
     }
     val tickedPositionMs = (baselinePositionMs + (nowMs - baselineAtMs)).coerceIn(0, durationMs)
+    SideEffect { onPosition(tickedPositionMs) }
 
     var dragPositionMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(tickedPositionMs) {
@@ -429,7 +439,17 @@ internal fun PlaybackProgressBar(
             progressFraction = animatedProgressFraction,
             isPlaying = isPlaying,
             accentColor = accentColor,
-            onSeek = { fraction -> onSeek((fraction * durationMs).toLong()) },
+            onSeek = { fraction ->
+                // Carries on from where it was let go, so the bar doesn't wait for a report that may
+                // not come; a later report that disagrees corrects it.
+                val target = (fraction * durationMs).toLong()
+                val now = System.currentTimeMillis()
+                baselinePositionMs = target
+                baselineAtMs = now
+                nowMs = now
+                seekGraceUntilMs = now + SEEK_REPORT_GRACE_MS
+                onSeek(target)
+            },
             onDrag = { fraction -> dragPositionMs = (fraction * durationMs).toLong() },
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -1,7 +1,11 @@
 package io.github.seky443.librething.ui.settings
 
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -13,6 +17,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -33,11 +39,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,9 +60,14 @@ import io.github.seky443.librething.data.CredentialsType
 import io.github.seky443.librething.data.DashboardBackgroundStyle
 import io.github.seky443.librething.data.DeviceType
 import io.github.seky443.librething.data.GoLibrespotConfig
+import io.github.seky443.librething.data.SymmetricDisplayMode
 import io.github.seky443.librething.data.ThemeMode
-import io.github.seky443.librething.ui.dashboard.BlackScreenOverlayController
+import io.github.seky443.librething.service.ClockSoloist
+import io.github.seky443.librething.ui.dashboard.ScrollButtonsBox
+import io.github.seky443.librething.ui.screensaver.ScreensaverService
+import io.github.seky443.librething.util.AmbientDarkness
 import io.github.seky443.librething.util.BatteryOptimizationHelper
+import io.github.seky443.librething.util.reportsUserInteraction
 import kotlin.math.roundToInt
 
 /** Every direct item inside a [SettingsSection] card -- switch, radio row, text field, the
@@ -69,187 +82,156 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     val config by viewModel.goLibrespotConfig.collectAsState()
     val appPrefs by viewModel.appPreferences.collectAsState()
     val isBatteryExempt by viewModel.isBatteryOptimizationExempt.collectAsState()
-    val isOverlayPermissionGranted by viewModel.isOverlayPermissionGranted.collectAsState()
     val context = LocalContext.current
-    val clock = remember(context) { io.github.seky443.librething.service.ClockSoloist.isInstalled(context) }
+    // Soloist ignores the go-librespot settings, so the clock gets its own section instead.
+    val clock = remember(context) { ClockSoloist.isInstalled(context) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshBatteryOptimizationStatus()
-        viewModel.refreshOverlayPermissionStatus()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        if (clock) {
-            SettingsSection(title = stringResource(R.string.settings_section_device_configuration)) {
+    val scrollState = rememberScrollState()
+    ScrollButtonsBox(scrollState, pageHeight = { scrollState.viewportSize }, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (clock) SettingsSection(
+                title = stringResource(R.string.settings_section_device_configuration),
+                summary = stringResource(R.string.clock_settings_summary),
+            ) {
                 var name by remember(config.deviceName) { mutableStateOf(config.deviceName) }
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
                     label = { Text(stringResource(R.string.settings_device_name_label)) },
-                    modifier = Modifier.fillMaxWidth())
+                    modifier = Modifier.fillMaxWidth().padding(top = SettingsRowPadding),
+                    singleLine = true,
+                )
+                // Renaming restarts the receiver, so it waits for a tap rather than following each key.
                 OutlinedButton(
                     enabled = name.isNotBlank() && name.trim() != config.deviceName,
                     onClick = { val saved = name.trim(); viewModel.updateConfig { it.copy(deviceName = saved) } },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = SettingsRowPadding),
                 ) { Text(stringResource(R.string.clock_apply_name)) }
-                Text(stringResource(R.string.clock_quality_hint), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        SettingsSection(title = stringResource(R.string.settings_section_dashboard)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_nerd_mode_title),
-                subtitle = stringResource(R.string.settings_nerd_mode_subtitle),
-                checked = appPrefs.nerdModeEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(nerdModeEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_fullscreen_mode_title),
-                subtitle = stringResource(R.string.settings_fullscreen_mode_subtitle),
-                checked = appPrefs.fullscreenModeEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(fullscreenModeEnabled = it) } },
-            )
-            SectionLabel(stringResource(R.string.settings_icon_row_label))
-            SwitchRow(
-                title = stringResource(R.string.settings_hide_console_button_title),
-                checked = appPrefs.hideConsoleButtonEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideConsoleButtonEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_hide_fake_sleep_button_title),
-                checked = appPrefs.hideFakeSleepButtonEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideFakeSleepButtonEnabled = it) } },
-            )
-            SectionLabel(stringResource(R.string.settings_volume_slider_label))
-            SwitchRow(
-                title = stringResource(R.string.settings_show_volume_slider_title),
-                checked = appPrefs.volumeSliderEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(volumeSliderEnabled = it) } },
-            )
-        }
-
-        // Its own section, not folded into Dashboard above -- the driving-safety warning below
-        // needs to read as a standalone notice about this one feature, not a footnote buried
-        // partway through an unrelated card.
-        SettingsSection(title = stringResource(R.string.settings_section_gestures)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_gesture_controls_title),
-                subtitle = stringResource(R.string.settings_gesture_controls_subtitle),
-                checked = appPrefs.gestureControlsEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureControlsEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.gestureControlsEnabled) {
-                Column(modifier = Modifier.padding(bottom = SettingsRowPadding)) {
-                    GestureDrivingWarning()
-                    Column(modifier = Modifier.padding(start = 16.dp)) {
-                        LabeledSlider(
-                            label = stringResource(R.string.settings_gesture_haptic_intensity_label),
-                            valueText = stringResource(R.string.settings_gesture_haptic_intensity_value_format, appPrefs.gestureHapticIntensity * 100f),
-                            value = appPrefs.gestureHapticIntensity,
-                            onValueChange = { viewModel.updateAppPreferences { p -> p.copy(gestureHapticIntensity = it) } },
-                            valueRange = 0f..4f,
-                            rangeStartText = stringResource(R.string.settings_gesture_haptic_intensity_range_min),
-                            rangeEndText = stringResource(R.string.settings_gesture_haptic_intensity_range_max),
-                        )
-                        SwitchRow(
-                            title = stringResource(R.string.settings_gesture_transition_show_console_title),
-                            subtitle = stringResource(R.string.settings_gesture_transition_show_console_subtitle),
-                            checked = appPrefs.gestureTransitionShowConsoleEnabled,
-                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureTransitionShowConsoleEnabled = it) } },
-                        )
-                        SwitchRow(
-                            title = stringResource(R.string.settings_gesture_transition_rounded_cover_title),
-                            subtitle = stringResource(R.string.settings_gesture_transition_rounded_cover_subtitle),
-                            checked = appPrefs.gestureTransitionRoundedCoverEnabled,
-                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureTransitionRoundedCoverEnabled = it) } },
-                        )
-                        SwitchRow(
-                            title = stringResource(R.string.settings_gesture_controls_full_screen_title),
-                            subtitle = stringResource(R.string.settings_gesture_controls_full_screen_subtitle),
-                            checked = appPrefs.gestureControlsFullScreenEnabled,
-                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureControlsFullScreenEnabled = it) } },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Everything that only changes anything while the simplified dashboard is actually in
-        // landscape orientation, all in one place instead of mixed into Dashboard above.
-        SettingsSection(title = stringResource(R.string.settings_section_landscape)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_landscape_hide_icon_row_title),
-                subtitle = stringResource(R.string.settings_landscape_hide_icon_row_subtitle),
-                checked = appPrefs.hideIconRowInLandscapeEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideIconRowInLandscapeEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_landscape_hide_last_session_title),
-                checked = appPrefs.hideLastSessionLabelInLandscapeEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideLastSessionLabelInLandscapeEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_landscape_stretch_transport_title),
-                subtitle = stringResource(R.string.settings_landscape_stretch_transport_subtitle),
-                checked = appPrefs.landscapeStretchTransportRowEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(landscapeStretchTransportRowEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_landscape_left_align_title),
-                subtitle = stringResource(R.string.settings_landscape_left_align_subtitle),
-                checked = appPrefs.landscapeLeftAlignTrackInfoEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(landscapeLeftAlignTrackInfoEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.volumeSliderEnabled) {
+                Text(
+                    stringResource(R.string.clock_quality_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = SettingsRowPadding),
+                )
                 SwitchRow(
-                    title = stringResource(R.string.settings_landscape_volume_slider_only_title),
-                    checked = appPrefs.volumeSliderLandscapeOnly,
-                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(volumeSliderLandscapeOnly = it) } },
+                    title = stringResource(R.string.settings_mask_track_transition_flash_title),
+                    subtitle = stringResource(R.string.settings_mask_track_transition_flash_subtitle),
+                    checked = appPrefs.maskTrackTransitionFlashEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(maskTrackTransitionFlashEnabled = it) } },
                 )
             }
-        }
 
-        SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
-            SectionLabel(stringResource(R.string.settings_theme_label))
-            RadioGroup(
-                options = ThemeMode.entries,
-                selected = appPrefs.themeMode,
-                label = { stringResource(it.labelRes) },
-                onSelected = { viewModel.updateAppPreferences { p -> p.copy(themeMode = it) } },
-            )
-            SectionLabel(stringResource(R.string.settings_dashboard_background_label))
-            RadioGroup(
-                options = DashboardBackgroundStyle.entries,
-                selected = appPrefs.dashboardBackgroundStyle,
-                label = { stringResource(it.labelRes) },
-                vertical = true,
-                onSelected = { viewModel.updateAppPreferences { p -> p.copy(dashboardBackgroundStyle = it) } },
-            )
-        }
+            SettingsSection(
+                title = stringResource(R.string.settings_category_appearance),
+                summary = stringResource(R.string.settings_category_appearance_summary),
+            ) {
+                SectionLabel(stringResource(R.string.settings_theme_label))
+                RadioGroup(
+                    options = ThemeMode.entries,
+                    selected = appPrefs.themeMode,
+                    label = { stringResource(it.labelRes) },
+                    onSelected = { viewModel.updateAppPreferences { p -> p.copy(themeMode = it) } },
+                )
+                SectionLabel(stringResource(R.string.settings_dashboard_background_label))
+                RadioGroup(
+                    options = DashboardBackgroundStyle.entries,
+                    selected = appPrefs.dashboardBackgroundStyle,
+                    label = { stringResource(it.labelRes) },
+                    vertical = true,
+                    onSelected = { viewModel.updateAppPreferences { p -> p.copy(dashboardBackgroundStyle = it) } },
+                )
+                SectionLabel(stringResource(R.string.settings_section_dashboard))
+                SwitchRow(
+                    title = stringResource(R.string.settings_nerd_mode_title),
+                    subtitle = stringResource(R.string.settings_nerd_mode_subtitle),
+                    checked = appPrefs.nerdModeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(nerdModeEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_fullscreen_mode_title),
+                    subtitle = stringResource(R.string.settings_fullscreen_mode_subtitle),
+                    checked = appPrefs.fullscreenModeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(fullscreenModeEnabled = it) } },
+                )
+                // Only the simple dashboard in fullscreen has an empty cutout area to even out.
+                AnimatedVisibility(visible = appPrefs.fullscreenModeEnabled && !appPrefs.nerdModeEnabled) {
+                    Column(modifier = Modifier.padding(start = 16.dp)) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_symmetric_display_title),
+                            subtitle = stringResource(R.string.settings_symmetric_display_subtitle),
+                            checked = appPrefs.symmetricDisplayEnabled,
+                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(symmetricDisplayEnabled = it) } },
+                        )
+                        AnimatedVisibility(visible = appPrefs.symmetricDisplayEnabled) {
+                            RadioGroup(
+                                options = SymmetricDisplayMode.entries,
+                                selected = appPrefs.symmetricDisplayMode,
+                                label = { stringResource(it.labelRes) },
+                                vertical = true,
+                                onSelected = { viewModel.updateAppPreferences { p -> p.copy(symmetricDisplayMode = it) } },
+                            )
+                        }
+                    }
+                }
+                SectionLabel(stringResource(R.string.settings_section_landscape))
+                SwitchRow(
+                    title = stringResource(R.string.settings_landscape_hide_icon_row_title),
+                    subtitle = stringResource(R.string.settings_landscape_hide_icon_row_subtitle),
+                    checked = appPrefs.hideIconRowInLandscapeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideIconRowInLandscapeEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_landscape_hide_last_session_title),
+                    checked = appPrefs.hideLastSessionLabelInLandscapeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(hideLastSessionLabelInLandscapeEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_landscape_stretch_transport_title),
+                    subtitle = stringResource(R.string.settings_landscape_stretch_transport_subtitle),
+                    checked = appPrefs.landscapeStretchTransportRowEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(landscapeStretchTransportRowEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_landscape_left_align_title),
+                    subtitle = stringResource(R.string.settings_landscape_left_align_subtitle),
+                    checked = appPrefs.landscapeLeftAlignTrackInfoEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(landscapeLeftAlignTrackInfoEnabled = it) } },
+                )
+            }
 
-        if (!clock) SettingsSection(title = stringResource(R.string.settings_section_device_configuration)) {
-            var deviceName by remember(config.deviceName) { mutableStateOf(config.deviceName) }
-            OutlinedTextField(
-                value = deviceName,
-                onValueChange = {
-                    deviceName = it
-                    viewModel.updateConfig { c -> c.copy(deviceName = it) }
-                },
-                label = { Text(stringResource(R.string.settings_device_name_label)) },
-                modifier = Modifier.fillMaxWidth().padding(vertical = SettingsRowPadding),
-                singleLine = true,
-            )
-            DeviceTypeDropdown(
-                selected = config.deviceType,
-                onSelected = { viewModel.updateConfig { c -> c.copy(deviceType = it) } },
-                modifier = Modifier.padding(bottom = SettingsRowPadding),
-            )
-        }
+            SettingsSection(
+                title = stringResource(R.string.settings_category_buttons),
+                summary = stringResource(R.string.settings_category_buttons_summary),
+            ) {
+                ButtonPlacementSettings(appPrefs, panels = !clock, viewModel::updateAppPreferences)
+                SectionLabel(stringResource(R.string.settings_volume_slider_label))
+                SwitchRow(
+                    title = stringResource(R.string.settings_show_volume_slider_title),
+                    checked = appPrefs.volumeSliderEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(volumeSliderEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.volumeSliderEnabled) {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_landscape_volume_slider_only_title),
+                        checked = appPrefs.volumeSliderLandscapeOnly,
+                        onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(volumeSliderLandscapeOnly = it) } },
+                    )
+                }
+            }
 
-        SettingsSection(title = stringResource(R.string.settings_section_playback)) {
-            if (!clock) {
+            if (!clock) SettingsSection(
+                title = stringResource(R.string.settings_category_playback),
+                summary = stringResource(R.string.settings_category_playback_summary),
+            ) {
                 SectionLabel(stringResource(R.string.settings_bitrate_label))
                 RadioGroup(
                     options = GoLibrespotConfig.BITRATE_OPTIONS,
@@ -290,250 +272,432 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
                     checked = !config.disableAutoplay,
                     onCheckedChange = { viewModel.updateConfig { c -> c.copy(disableAutoplay = !it) } },
                 )
-            }
-            SwitchRow(
-                title = stringResource(R.string.settings_mask_track_transition_flash_title),
-                subtitle = stringResource(R.string.settings_mask_track_transition_flash_subtitle),
-                checked = appPrefs.maskTrackTransitionFlashEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(maskTrackTransitionFlashEnabled = it) } },
-            )
-        }
-
-        SettingsSection(title = stringResource(R.string.settings_section_oled_protection)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_oled_pixel_shift_title),
-                subtitle = stringResource(R.string.settings_oled_pixel_shift_subtitle),
-                checked = appPrefs.oledPixelShiftEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(oledPixelShiftEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_oled_checkerboard_dim_title),
-                subtitle = stringResource(R.string.settings_oled_checkerboard_dim_subtitle),
-                checked = appPrefs.oledCheckerboardDimEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(oledCheckerboardDimEnabled = it) } },
-            )
-        }
-
-        SettingsSection(title = stringResource(R.string.settings_section_display_filters)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_grayscale_filter_title),
-                subtitle = stringResource(R.string.settings_grayscale_filter_subtitle),
-                checked = appPrefs.grayscaleFilterEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.grayscaleFilterEnabled) {
-                FilterScheduleRow(
-                    startMinutes = appPrefs.grayscaleFilterStartMinutes,
-                    endMinutes = appPrefs.grayscaleFilterEndMinutes,
-                    onStartChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterStartMinutes = it) } },
-                    onEndChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterEndMinutes = it) } },
-                    modifier = Modifier.padding(bottom = SettingsRowPadding),
+                SwitchRow(
+                    title = stringResource(R.string.settings_mask_track_transition_flash_title),
+                    subtitle = stringResource(R.string.settings_mask_track_transition_flash_subtitle),
+                    checked = appPrefs.maskTrackTransitionFlashEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(maskTrackTransitionFlashEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_previous_always_skips_title),
+                    subtitle = stringResource(R.string.settings_previous_always_skips_subtitle),
+                    checked = appPrefs.previousAlwaysSkips,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(previousAlwaysSkips = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_remote_now_playing_title),
+                    subtitle = stringResource(R.string.settings_remote_now_playing_subtitle),
+                    checked = appPrefs.remoteNowPlayingEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(remoteNowPlayingEnabled = it) } },
                 )
             }
-            SwitchRow(
-                title = stringResource(R.string.settings_red_light_filter_title),
-                subtitle = stringResource(R.string.settings_red_light_filter_subtitle),
-                checked = appPrefs.redLightFilterEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.redLightFilterEnabled) {
-                FilterScheduleRow(
-                    startMinutes = appPrefs.redLightFilterStartMinutes,
-                    endMinutes = appPrefs.redLightFilterEndMinutes,
-                    onStartChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterStartMinutes = it) } },
-                    onEndChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterEndMinutes = it) } },
-                    modifier = Modifier.padding(bottom = SettingsRowPadding),
-                )
-            }
-        }
 
-        SettingsSection(title = stringResource(R.string.settings_section_discovery_auth)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_zeroconf_title),
-                subtitle = stringResource(R.string.settings_zeroconf_subtitle),
-                checked = config.zeroconfEnabled,
-                onCheckedChange = { viewModel.updateConfig { c -> c.copy(zeroconfEnabled = it) } },
-            )
-            CredentialsTypeDropdown(
-                selected = config.credentialsType,
-                onSelected = { viewModel.updateConfig { c -> c.copy(credentialsType = it) } },
-                modifier = Modifier.padding(bottom = SettingsRowPadding),
-            )
-            AnimatedVisibility(visible = config.credentialsType == CredentialsType.SPOTIFY_TOKEN) {
+            SettingsSection(
+                title = stringResource(R.string.settings_category_gestures),
+                summary = stringResource(R.string.settings_category_gestures_summary),
+            ) {
+                SectionLabel(stringResource(R.string.settings_section_gestures))
+                SwitchRow(
+                    title = stringResource(R.string.settings_gesture_controls_title),
+                    subtitle = stringResource(R.string.settings_gesture_controls_subtitle),
+                    checked = appPrefs.gestureControlsEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureControlsEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.gestureControlsEnabled) {
+                    Column(modifier = Modifier.padding(bottom = SettingsRowPadding)) {
+                        GestureDrivingWarning()
+                        Column(modifier = Modifier.padding(start = 16.dp)) {
+                            LabeledSlider(
+                                label = stringResource(R.string.settings_gesture_haptic_intensity_label),
+                                valueText = stringResource(R.string.settings_gesture_haptic_intensity_value_format, appPrefs.gestureHapticIntensity * 100f),
+                                value = appPrefs.gestureHapticIntensity,
+                                onValueChange = { viewModel.updateAppPreferences { p -> p.copy(gestureHapticIntensity = it) } },
+                                valueRange = 0f..4f,
+                                rangeStartText = stringResource(R.string.settings_gesture_haptic_intensity_range_min),
+                                rangeEndText = stringResource(R.string.settings_gesture_haptic_intensity_range_max),
+                            )
+                            SwitchRow(
+                                title = stringResource(R.string.settings_gesture_controls_full_screen_title),
+                                subtitle = stringResource(R.string.settings_gesture_controls_full_screen_subtitle),
+                                checked = appPrefs.gestureControlsFullScreenEnabled,
+                                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureControlsFullScreenEnabled = it) } },
+                            )
+                        }
+                    }
+                }
+                SwitchRow(
+                    title = stringResource(R.string.settings_skip_button_animation_title),
+                    subtitle = stringResource(R.string.settings_skip_button_animation_subtitle),
+                    checked = appPrefs.skipButtonAnimationEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(skipButtonAnimationEnabled = it) } },
+                )
+                // How the cover transition looks, whichever of the two plays it.
+                AnimatedVisibility(visible = appPrefs.gestureControlsEnabled || appPrefs.skipButtonAnimationEnabled) {
+                    Column(modifier = Modifier.padding(start = 16.dp, bottom = SettingsRowPadding)) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_gesture_transition_show_console_title),
+                            subtitle = stringResource(R.string.settings_gesture_transition_show_console_subtitle),
+                            checked = appPrefs.gestureTransitionShowConsoleEnabled,
+                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureTransitionShowConsoleEnabled = it) } },
+                        )
+                        SwitchRow(
+                            title = stringResource(R.string.settings_gesture_transition_rounded_cover_title),
+                            subtitle = stringResource(R.string.settings_gesture_transition_rounded_cover_subtitle),
+                            checked = appPrefs.gestureTransitionRoundedCoverEnabled,
+                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(gestureTransitionRoundedCoverEnabled = it) } },
+                        )
+                    }
+                }
+                SectionLabel(stringResource(R.string.settings_section_fake_sleep))
+                SwitchRow(
+                    title = stringResource(R.string.settings_auto_sleep_idle_title),
+                    subtitle = stringResource(R.string.settings_auto_sleep_idle_subtitle),
+                    checked = appPrefs.autoSleepOnIdleEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepOnIdleEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_fake_sleep_single_tap_wake_title),
+                    subtitle = stringResource(R.string.settings_fake_sleep_single_tap_wake_subtitle),
+                    checked = appPrefs.fakeSleepSingleTapWakeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(fakeSleepSingleTapWakeEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.autoSleepOnIdleEnabled) {
+                    Column(modifier = Modifier.padding(start = 16.dp)) {
+                        LabeledSlider(
+                            label = stringResource(R.string.settings_idle_delay_label),
+                            valueText = stringResource(R.string.settings_idle_delay_value_format, appPrefs.autoSleepIdleDelaySeconds),
+                            value = appPrefs.autoSleepIdleDelaySeconds.toFloat(),
+                            onValueChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepIdleDelaySeconds = it.roundToInt()) } },
+                            valueRange = 10f..300f,
+                            steps = 57,
+                            rangeStartText = stringResource(R.string.settings_idle_delay_range_min),
+                            rangeEndText = stringResource(R.string.settings_idle_delay_range_max),
+                        )
+                        SwitchRow(
+                            title = stringResource(R.string.settings_nap_mode_title),
+                            subtitle = stringResource(R.string.settings_nap_mode_subtitle),
+                            checked = appPrefs.autoSleepNapModeEnabled,
+                            onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepNapModeEnabled = it) } },
+                        )
+                    }
+                }
+                SectionLabel(stringResource(R.string.settings_section_oled_protection))
+                SwitchRow(
+                    title = stringResource(R.string.settings_oled_pixel_shift_title),
+                    subtitle = stringResource(R.string.settings_oled_pixel_shift_subtitle),
+                    checked = appPrefs.oledPixelShiftEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(oledPixelShiftEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_oled_checkerboard_dim_title),
+                    subtitle = stringResource(R.string.settings_oled_checkerboard_dim_subtitle),
+                    checked = appPrefs.oledCheckerboardDimEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(oledCheckerboardDimEnabled = it) } },
+                )
+                SectionLabel(stringResource(R.string.settings_section_display_filters))
+                SwitchRow(
+                    title = stringResource(R.string.settings_grayscale_filter_title),
+                    subtitle = stringResource(R.string.settings_grayscale_filter_subtitle),
+                    checked = appPrefs.grayscaleFilterEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.grayscaleFilterEnabled) {
+                    FilterScheduleRow(
+                        startMinutes = appPrefs.grayscaleFilterStartMinutes,
+                        endMinutes = appPrefs.grayscaleFilterEndMinutes,
+                        onStartChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterStartMinutes = it) } },
+                        onEndChange = { viewModel.updateAppPreferences { p -> p.copy(grayscaleFilterEndMinutes = it) } },
+                        modifier = Modifier.padding(bottom = SettingsRowPadding),
+                    )
+                }
+                SwitchRow(
+                    title = stringResource(R.string.settings_red_light_filter_title),
+                    subtitle = stringResource(R.string.settings_red_light_filter_subtitle),
+                    checked = appPrefs.redLightFilterEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.redLightFilterEnabled) {
+                    Column {
+                        RadioGroup(
+                            options = listOf(false, true),
+                            selected = appPrefs.redLightInDarkEnabled,
+                            label = {
+                                stringResource(if (it) R.string.settings_red_light_trigger_dark else R.string.settings_red_light_trigger_schedule)
+                            },
+                            vertical = true,
+                            onSelected = { viewModel.updateAppPreferences { p -> p.copy(redLightInDarkEnabled = it) } },
+                        )
+                        AnimatedVisibility(visible = appPrefs.redLightInDarkEnabled) {
+                            DarkThresholdSlider(
+                                thresholdLux = appPrefs.redLightDarkLux,
+                                onChange = { viewModel.updateAppPreferences { p -> p.copy(redLightDarkLux = it) } },
+                            )
+                        }
+                        AnimatedVisibility(visible = !appPrefs.redLightInDarkEnabled) {
+                            FilterScheduleRow(
+                                startMinutes = appPrefs.redLightFilterStartMinutes,
+                                endMinutes = appPrefs.redLightFilterEndMinutes,
+                                onStartChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterStartMinutes = it) } },
+                                onEndChange = { viewModel.updateAppPreferences { p -> p.copy(redLightFilterEndMinutes = it) } },
+                                modifier = Modifier.padding(bottom = SettingsRowPadding),
+                            )
+                        }
+                    }
+                }
+                SectionLabel(stringResource(R.string.settings_section_screensaver))
+                // The system holds this one: it's whether the component is switched on.
+                var screensaver by remember { mutableStateOf(ScreensaverService.isRegistered(context)) }
+                SwitchRow(
+                    title = stringResource(R.string.settings_screensaver_title),
+                    subtitle = stringResource(R.string.settings_screensaver_subtitle),
+                    checked = screensaver,
+                    onCheckedChange = {
+                        ScreensaverService.setRegistered(context, it)
+                        screensaver = it
+                    },
+                )
+                AnimatedVisibility(visible = screensaver) {
+                    Column {
+                        RadioGroup(
+                            options = listOf(false, true),
+                            selected = appPrefs.screensaverClockOnly,
+                            label = { stringResource(if (it) R.string.settings_screensaver_clock else R.string.settings_screensaver_player) },
+                            vertical = true,
+                            onSelected = { viewModel.updateAppPreferences { p -> p.copy(screensaverClockOnly = it) } },
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (!ScreensaverService.openSystemSettings(context)) {
+                                    Toast.makeText(context, R.string.screensaver_settings_unavailable, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = SettingsRowPadding),
+                        ) { Text(stringResource(R.string.settings_screensaver_choose_button)) }
+                    }
+                }
+            }
+
+            SettingsSection(
+                title = stringResource(R.string.settings_category_clock),
+                summary = stringResource(R.string.settings_category_clock_summary),
+            ) {
+                SwitchRow(
+                    title = stringResource(R.string.settings_fake_sleep_clock_title),
+                    subtitle = stringResource(R.string.settings_fake_sleep_clock_subtitle),
+                    checked = appPrefs.fakeSleepClockEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(fakeSleepClockEnabled = it) } },
+                )
                 Column {
-                    var username by remember(config.spotifyTokenUsername) { mutableStateOf(config.spotifyTokenUsername) }
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = {
-                            username = it
-                            viewModel.updateConfig { c -> c.copy(spotifyTokenUsername = it) }
-                        },
-                        label = { Text(stringResource(R.string.settings_spotify_username_label)) },
+                    var editingClock by remember { mutableStateOf(false) }
+                    OutlinedButton(
+                        onClick = { editingClock = true },
                         modifier = Modifier.fillMaxWidth().padding(bottom = SettingsRowPadding),
-                        singleLine = true,
-                    )
-                    var token by remember(config.spotifyTokenAccessToken) { mutableStateOf(config.spotifyTokenAccessToken) }
-                    OutlinedTextField(
-                        value = token,
-                        onValueChange = {
-                            token = it
-                            viewModel.updateConfig { c -> c.copy(spotifyTokenAccessToken = it) }
-                        },
-                        label = { Text(stringResource(R.string.settings_cached_token_label)) },
-                        modifier = Modifier.fillMaxWidth().padding(bottom = SettingsRowPadding),
-                        singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    )
+                    ) { Text(stringResource(R.string.settings_customize_clock_button)) }
+                    if (editingClock) {
+                        ClockEditorDialog(
+                            initial = appPrefs.clockLayout,
+                            onChange = { layout -> viewModel.updateAppPreferences { p -> p.copy(clockLayout = layout) } },
+                            onDismiss = { editingClock = false },
+                        )
+                    }
                 }
             }
-            AnimatedVisibility(visible = config.credentialsType == CredentialsType.DEVICE_AUTH) {
-                Text(
-                    stringResource(R.string.settings_device_auth_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+            if (!clock) SettingsSection(
+                title = stringResource(R.string.settings_category_connection),
+                summary = stringResource(R.string.settings_category_connection_summary),
+            ) {
+                SectionLabel(stringResource(R.string.settings_section_device_configuration))
+                var deviceName by remember(config.deviceName) { mutableStateOf(config.deviceName) }
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = {
+                        deviceName = it
+                        viewModel.updateConfig { c -> c.copy(deviceName = it) }
+                    },
+                    label = { Text(stringResource(R.string.settings_device_name_label)) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = SettingsRowPadding),
+                    singleLine = true,
+                )
+                DeviceTypeDropdown(
+                    selected = config.deviceType,
+                    onSelected = { viewModel.updateConfig { c -> c.copy(deviceType = it) } },
                     modifier = Modifier.padding(bottom = SettingsRowPadding),
                 )
-            }
-            SwitchRow(
-                title = stringResource(R.string.settings_optimistic_replies_title),
-                subtitle = stringResource(R.string.settings_optimistic_replies_subtitle),
-                checked = config.optimisticPlaybackReplies,
-                onCheckedChange = { viewModel.updateConfig { c -> c.copy(optimisticPlaybackReplies = it) } },
-            )
-        }
-
-        SettingsSection(title = stringResource(R.string.settings_section_app_behavior)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_keep_screen_on_title),
-                checked = appPrefs.keepScreenOn,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(keepScreenOn = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_hold_wake_lock_title),
-                subtitle = stringResource(R.string.settings_hold_wake_lock_subtitle),
-                checked = appPrefs.holdWakeLock,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(holdWakeLock = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_autostart_boot_title),
-                checked = appPrefs.autostartOnBoot,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autostartOnBoot = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_auto_restart_on_crash_title),
-                subtitle = stringResource(R.string.settings_auto_restart_on_crash_subtitle),
-                checked = appPrefs.autoRestartOnCrashEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoRestartOnCrashEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_auto_check_for_updates_title),
-                subtitle = stringResource(R.string.settings_auto_check_for_updates_subtitle),
-                checked = appPrefs.autoCheckForUpdatesEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoCheckForUpdatesEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_auto_clear_cache_title),
-                subtitle = stringResource(R.string.settings_auto_clear_cache_subtitle),
-                checked = appPrefs.autoClearCacheEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoClearCacheEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.autoClearCacheEnabled) {
-                Column(modifier = Modifier.padding(start = 16.dp)) {
-                    LabeledSlider(
-                        label = stringResource(R.string.settings_auto_clear_cache_max_size_label),
-                        valueText = stringResource(R.string.settings_auto_clear_cache_max_size_value_format, appPrefs.autoClearCacheMaxSizeMb),
-                        value = appPrefs.autoClearCacheMaxSizeMb.toFloat(),
-                        onValueChange = { viewModel.updateAppPreferences { p -> p.copy(autoClearCacheMaxSizeMb = it.roundToInt()) } },
-                        valueRange = 50f..2000f,
-                        steps = 38,
-                        rangeStartText = stringResource(R.string.settings_auto_clear_cache_range_min),
-                        rangeEndText = stringResource(R.string.settings_auto_clear_cache_range_max),
-                    )
-                }
-            }
-            Column(modifier = Modifier.padding(vertical = SettingsRowPadding)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(
-                        if (isBatteryExempt) Icons.Filled.CheckCircle else Icons.Filled.BatteryChargingFull,
-                        contentDescription = null,
-                    )
+                SectionLabel(stringResource(R.string.settings_section_discovery_auth))
+                SwitchRow(
+                    title = stringResource(R.string.settings_zeroconf_title),
+                    subtitle = stringResource(R.string.settings_zeroconf_subtitle),
+                    checked = config.zeroconfEnabled,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(zeroconfEnabled = it) } },
+                )
+                CredentialsTypeDropdown(
+                    selected = config.credentialsType,
+                    onSelected = { viewModel.updateConfig { c -> c.copy(credentialsType = it) } },
+                    modifier = Modifier.padding(bottom = SettingsRowPadding),
+                )
+                AnimatedVisibility(visible = config.credentialsType == CredentialsType.SPOTIFY_TOKEN) {
                     Column {
-                        Text(stringResource(R.string.settings_battery_optimization_label), style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            stringResource(if (isBatteryExempt) R.string.settings_battery_exempt_subtitle else R.string.settings_battery_not_exempt_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        var username by remember(config.spotifyTokenUsername) { mutableStateOf(config.spotifyTokenUsername) }
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = {
+                                username = it
+                                viewModel.updateConfig { c -> c.copy(spotifyTokenUsername = it) }
+                            },
+                            label = { Text(stringResource(R.string.settings_spotify_username_label)) },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = SettingsRowPadding),
+                            singleLine = true,
+                        )
+                        var token by remember(config.spotifyTokenAccessToken) { mutableStateOf(config.spotifyTokenAccessToken) }
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = {
+                                token = it
+                                viewModel.updateConfig { c -> c.copy(spotifyTokenAccessToken = it) }
+                            },
+                            label = { Text(stringResource(R.string.settings_cached_token_label)) },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = SettingsRowPadding),
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         )
                     }
                 }
-                AnimatedVisibility(visible = !isBatteryExempt) {
-                    OutlinedButton(
-                        onClick = { context.startActivity(BatteryOptimizationHelper.requestIgnoreBatteryOptimizationsIntent(context)) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.settings_disable_battery_optimization_button))
+                AnimatedVisibility(visible = config.credentialsType == CredentialsType.DEVICE_AUTH) {
+                    Text(
+                        stringResource(R.string.settings_device_auth_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = SettingsRowPadding),
+                    )
+                }
+                ClearStoredLoginRow(viewModel)
+                SwitchRow(
+                    title = stringResource(R.string.settings_optimistic_replies_title),
+                    subtitle = stringResource(R.string.settings_optimistic_replies_subtitle),
+                    checked = config.optimisticPlaybackReplies,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(optimisticPlaybackReplies = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_device_is_group_title),
+                    subtitle = stringResource(R.string.settings_device_is_group_subtitle),
+                    checked = config.deviceIsGroup,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(deviceIsGroup = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_search_title),
+                    subtitle = stringResource(R.string.settings_search_subtitle),
+                    checked = config.searchEnabled,
+                    onCheckedChange = { viewModel.updateConfig { c -> c.copy(searchEnabled = it) } },
+                )
+                // Typed text is kept locally as-is (parsing and re-formatting on every keystroke would
+                // fight the cursor); the config only ever stores the validated port numbers.
+                var portsText by remember { mutableStateOf(GoLibrespotConfig.formatPorts(config.accesspointPorts)) }
+                LaunchedEffect(config.accesspointPorts) {
+                    if (GoLibrespotConfig.parsePorts(portsText) != config.accesspointPorts) {
+                        portsText = GoLibrespotConfig.formatPorts(config.accesspointPorts)
                     }
                 }
+                OutlinedTextField(
+                    value = portsText,
+                    onValueChange = {
+                        portsText = it
+                        viewModel.updateConfig { c -> c.copy(accesspointPorts = GoLibrespotConfig.parsePorts(it)) }
+                    },
+                    label = { Text(stringResource(R.string.settings_accesspoint_ports_label)) },
+                    supportingText = { Text(stringResource(R.string.settings_accesspoint_ports_hint)) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = SettingsRowPadding),
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                )
             }
-        }
 
-        SettingsSection(title = stringResource(R.string.settings_section_fake_sleep)) {
-            SwitchRow(
-                title = stringResource(R.string.settings_auto_sleep_idle_title),
-                subtitle = stringResource(R.string.settings_auto_sleep_idle_subtitle),
-                checked = appPrefs.autoSleepOnIdleEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepOnIdleEnabled = it) } },
-            )
-            SwitchRow(
-                title = stringResource(R.string.settings_fake_sleep_single_tap_wake_title),
-                subtitle = stringResource(R.string.settings_fake_sleep_single_tap_wake_subtitle),
-                checked = appPrefs.fakeSleepSingleTapWakeEnabled,
-                onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(fakeSleepSingleTapWakeEnabled = it) } },
-            )
-            AnimatedVisibility(visible = appPrefs.autoSleepOnIdleEnabled) {
-                Column(modifier = Modifier.padding(start = 16.dp)) {
-                    LabeledSlider(
-                        label = stringResource(R.string.settings_idle_delay_label),
-                        valueText = stringResource(R.string.settings_idle_delay_value_format, appPrefs.autoSleepIdleDelaySeconds),
-                        value = appPrefs.autoSleepIdleDelaySeconds.toFloat(),
-                        onValueChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepIdleDelaySeconds = it.roundToInt()) } },
-                        valueRange = 10f..300f,
-                        steps = 57,
-                        rangeStartText = stringResource(R.string.settings_idle_delay_range_min),
-                        rangeEndText = stringResource(R.string.settings_idle_delay_range_max),
-                    )
-                    SwitchRow(
-                        title = stringResource(R.string.settings_nap_mode_title),
-                        subtitle = stringResource(R.string.settings_nap_mode_subtitle),
-                        checked = appPrefs.autoSleepNapModeEnabled,
-                        onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoSleepNapModeEnabled = it) } },
-                    )
-                }
-            }
-            Column(modifier = Modifier.padding(vertical = SettingsRowPadding)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(
-                        if (isOverlayPermissionGranted) Icons.Filled.CheckCircle else Icons.Filled.Layers,
-                        contentDescription = null,
-                    )
-                    Column {
-                        Text(stringResource(R.string.settings_overlay_permission_label), style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            stringResource(
-                                if (isOverlayPermissionGranted) R.string.settings_overlay_permission_granted_subtitle
-                                else R.string.settings_overlay_permission_not_granted_subtitle,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            SettingsSection(
+                title = stringResource(R.string.settings_category_app),
+                summary = stringResource(R.string.settings_category_app_summary),
+            ) {
+                SwitchRow(
+                    title = stringResource(R.string.settings_keep_screen_on_title),
+                    checked = appPrefs.keepScreenOn,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(keepScreenOn = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_hold_wake_lock_title),
+                    subtitle = stringResource(R.string.settings_hold_wake_lock_subtitle),
+                    checked = appPrefs.holdWakeLock,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(holdWakeLock = it) } },
+                )
+                if (!clock) SwitchRow(
+                    title = stringResource(R.string.settings_screensaver_only_title),
+                    subtitle = stringResource(R.string.settings_screensaver_only_subtitle),
+                    checked = appPrefs.screensaverOnlyModeEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(screensaverOnlyModeEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_quiet_notification_title),
+                    subtitle = stringResource(R.string.settings_quiet_notification_subtitle),
+                    checked = appPrefs.quietNotificationEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(quietNotificationEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_autostart_boot_title),
+                    checked = appPrefs.autostartOnBoot,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autostartOnBoot = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_auto_restart_on_crash_title),
+                    subtitle = stringResource(R.string.settings_auto_restart_on_crash_subtitle),
+                    checked = appPrefs.autoRestartOnCrashEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoRestartOnCrashEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_auto_check_for_updates_title),
+                    subtitle = stringResource(R.string.settings_auto_check_for_updates_subtitle),
+                    checked = appPrefs.autoCheckForUpdatesEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoCheckForUpdatesEnabled = it) } },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_auto_clear_cache_title),
+                    subtitle = stringResource(R.string.settings_auto_clear_cache_subtitle),
+                    checked = appPrefs.autoClearCacheEnabled,
+                    onCheckedChange = { viewModel.updateAppPreferences { p -> p.copy(autoClearCacheEnabled = it) } },
+                )
+                AnimatedVisibility(visible = appPrefs.autoClearCacheEnabled) {
+                    Column(modifier = Modifier.padding(start = 16.dp)) {
+                        LabeledSlider(
+                            label = stringResource(R.string.settings_auto_clear_cache_max_size_label),
+                            valueText = stringResource(R.string.settings_auto_clear_cache_max_size_value_format, appPrefs.autoClearCacheMaxSizeMb),
+                            value = appPrefs.autoClearCacheMaxSizeMb.toFloat(),
+                            onValueChange = { viewModel.updateAppPreferences { p -> p.copy(autoClearCacheMaxSizeMb = it.roundToInt()) } },
+                            valueRange = 50f..2000f,
+                            steps = 38,
+                            rangeStartText = stringResource(R.string.settings_auto_clear_cache_range_min),
+                            rangeEndText = stringResource(R.string.settings_auto_clear_cache_range_max),
                         )
                     }
                 }
-                AnimatedVisibility(visible = !isOverlayPermissionGranted) {
-                    OutlinedButton(
-                        onClick = { BlackScreenOverlayController.requestPermission(context) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.settings_grant_overlay_permission_button))
+                Column(modifier = Modifier.padding(vertical = SettingsRowPadding)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(
+                            if (isBatteryExempt) Icons.Filled.CheckCircle else Icons.Filled.BatteryChargingFull,
+                            contentDescription = null,
+                        )
+                        Column {
+                            Text(stringResource(R.string.settings_battery_optimization_label), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                stringResource(if (isBatteryExempt) R.string.settings_battery_exempt_subtitle else R.string.settings_battery_not_exempt_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = !isBatteryExempt) {
+                        OutlinedButton(
+                            onClick = { context.startActivity(BatteryOptimizationHelper.requestIgnoreBatteryOptimizationsIntent(context)) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.settings_disable_battery_optimization_button))
+                        }
                     }
                 }
             }
@@ -541,28 +705,40 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
     }
 }
 
-/** A grouped block of related settings -- title above, contents in a rounded, tonally
- * distinct card below. Styled to match the Android Settings app's own grouped sections: a
- * small colored label, a [MaterialTheme.colorScheme.surfaceContainer] card with no elevation
- * shadow (the contrast against the page background does the separating), and generous corner
- * rounding. No vertical padding of its own -- every item inside supplies its own
- * [SettingsRowPadding], so the card's top/bottom margin is identical everywhere regardless of
- * what its first/last item is. */
+/** One category of settings: a rounded, tonally distinct card that shows only its [title] and
+ * what's inside ([summary]) until tapped. No vertical padding around the content -- every item
+ * inside supplies its own [SettingsRowPadding]. */
 @Composable
-private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-        )
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+private fun SettingsSection(title: String, summary: String, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    expanded = !expanded
+                }
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+        }
+        AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(horizontal = 16.dp), content = content)
         }
     }
@@ -691,6 +867,34 @@ private fun <T> RadioGroup(
             options.forEach { optionRow(it, false) }
         }
     }
+}
+
+/** Where "dark" begins for the red light filter, next to what the sensor reads right now so there
+ * is something to set it by. */
+@Composable
+private fun DarkThresholdSlider(thresholdLux: Int, onChange: (Int) -> Unit) {
+    val context = LocalContext.current
+    var lux by remember { mutableStateOf<Float?>(null) }
+    DisposableEffect(Unit) {
+        val stop = AmbientDarkness.watchLux(context) { lux = it }
+        onDispose { stop() }
+    }
+    LabeledSlider(
+        label = stringResource(R.string.settings_red_light_threshold_label),
+        valueText = stringResource(R.string.settings_red_light_threshold_value, thresholdLux, AmbientDarkness.brightAbove(thresholdLux)),
+        value = thresholdLux.toFloat(),
+        onValueChange = { onChange(it.roundToInt()) },
+        valueRange = AmbientDarkness.MIN_THRESHOLD_LUX.toFloat()..AmbientDarkness.MAX_THRESHOLD_LUX.toFloat(),
+        rangeStartText = stringResource(R.string.settings_red_light_threshold_min),
+        rangeEndText = stringResource(R.string.settings_red_light_threshold_max),
+    )
+    Text(
+        lux?.let { stringResource(R.string.settings_red_light_reading, it.roundToInt()) }
+            ?: stringResource(R.string.settings_red_light_no_reading),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = SettingsRowPadding),
+    )
 }
 
 /** A labeled [Slider] with its current value shown opposite the label and the range's endpoints
@@ -834,6 +1038,7 @@ private fun TimePickerDialog(initialMinutes: Int, onConfirm: (Int) -> Unit, onDi
         is24Hour = true,
     )
     androidx.compose.material3.AlertDialog(
+        modifier = Modifier.reportsUserInteraction(),
         onDismissRequest = onDismiss,
         text = { androidx.compose.material3.TimePicker(state = state) },
         confirmButton = {
@@ -847,4 +1052,50 @@ private fun TimePickerDialog(initialMinutes: Int, onConfirm: (Int) -> Unit, onDi
             }
         },
     )
+}
+
+/** Removes the login the engine saved, so an expired one can be replaced by signing in again. */
+@Composable
+private fun ClearStoredLoginRow(viewModel: SettingsViewModel) {
+    val context = LocalContext.current
+    val hasStoredLogin by viewModel.hasStoredLogin.collectAsState()
+    val clearing by viewModel.clearingLogin.collectAsState()
+    var confirming by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { viewModel.refreshStoredLogin() }
+
+    Column(modifier = Modifier.padding(bottom = SettingsRowPadding)) {
+        Text(
+            stringResource(if (hasStoredLogin) R.string.settings_stored_login_present else R.string.settings_stored_login_absent),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = { confirming = true },
+            enabled = hasStoredLogin && !clearing,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        ) {
+            Text(stringResource(if (clearing) R.string.settings_clear_login_running else R.string.settings_clear_login_button))
+        }
+    }
+
+    if (confirming) {
+        val done = stringResource(R.string.toast_login_cleared)
+        val failed = stringResource(R.string.toast_login_clear_failed)
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.settings_clear_login_button)) },
+            text = { Text(stringResource(R.string.dialog_clear_login_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    viewModel.clearStoredLogin { ok ->
+                        Toast.makeText(context, if (ok) done else failed, Toast.LENGTH_LONG).show()
+                    }
+                }) { Text(stringResource(R.string.dialog_clear_login_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
 }

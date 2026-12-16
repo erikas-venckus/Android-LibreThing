@@ -12,7 +12,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
@@ -44,6 +43,19 @@
             android:name=".service.SpotifyConnectService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- The app as a screensaver: offered unless switched off in the app's settings. Exported
+             because the system binds to it; the permission keeps everyone else out. -->
+        <service
+            android:name=".ui.screensaver.ScreensaverService"
+            android:exported="true"
+            android:label="@string/screensaver_label"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".receiver.BootCompletedReceiver"

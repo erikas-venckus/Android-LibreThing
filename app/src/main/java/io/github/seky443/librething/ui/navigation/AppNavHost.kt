@@ -18,12 +18,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +82,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.seky443.librething.R
 import io.github.seky443.librething.data.AppPreferences
@@ -86,10 +94,13 @@ import io.github.seky443.librething.ui.dashboard.DashboardScreen
 import io.github.seky443.librething.ui.dashboard.DashboardViewModel
 import io.github.seky443.librething.ui.dashboard.SimpleDashboardScreen
 import io.github.seky443.librething.ui.dashboard.StartStopFab
+import io.github.seky443.librething.ui.dashboard.drawIntoCutoutEffect
 import io.github.seky443.librething.ui.settings.SettingsScreen
 import io.github.seky443.librething.ui.settings.SettingsViewModel
+import io.github.seky443.librething.util.AmbientDarkness
 import io.github.seky443.librething.util.UpdateInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -106,64 +117,13 @@ fun AppNavHost(onSuppressSystemVolumePanelChange: (Boolean) -> Unit) {
     val dashboardViewModel = viewModel<DashboardViewModel>()
     val nerdModeEnabled by dashboardViewModel.nerdModeEnabled.collectAsState()
 
-    // Both OLED-protection effects apply at this outermost level (not inside either branch)
-    // so they cover Settings as well as the Dashboard, nerd mode or not -- rather than needing
-    // to be threaded into each screen individually.
-    val oledPixelShiftEnabled by dashboardViewModel.oledPixelShiftEnabled.collectAsState()
-    val oledCheckerboardDimEnabled by dashboardViewModel.oledCheckerboardDimEnabled.collectAsState()
-    val pixelShiftOffset = rememberOledPixelShiftOffset(oledPixelShiftEnabled)
-    // Shifting the whole page by a few px would otherwise expose a strip of whatever's behind
-    // it at the screen edge -- painting this backdrop first, unshifted, means that strip is
-    // always a plausible continuation of the page's own background instead of an unrelated
-    // window-default color. Can't replicate the blurred-cover-art or per-track tinted colors
-    // here (those are computed deep inside SimpleDashboardScreen from the current track's
-    // palette), so this only matches exactly for the OLED-black style; elsewhere it falls back
-    // to the plain theme background, which is what the tinted style is itself blended from.
-    val dashboardBackgroundStyle by dashboardViewModel.dashboardBackgroundStyle.collectAsState()
-    val pixelShiftBackdropColor = if (dashboardBackgroundStyle == DashboardBackgroundStyle.OLED_BLACK) {
-        Color.Black
-    } else {
-        MaterialTheme.colorScheme.background
-    }
-
-    // Scheduled display filters -- same outermost-level placement as the OLED effects above,
-    // for the same reason (covers Settings too, not just the Dashboard).
-    val grayscaleFilterEnabled by dashboardViewModel.grayscaleFilterEnabled.collectAsState()
-    val grayscaleFilterStartMinutes by dashboardViewModel.grayscaleFilterStartMinutes.collectAsState()
-    val grayscaleFilterEndMinutes by dashboardViewModel.grayscaleFilterEndMinutes.collectAsState()
-    val redLightFilterEnabled by dashboardViewModel.redLightFilterEnabled.collectAsState()
-    val redLightFilterStartMinutes by dashboardViewModel.redLightFilterStartMinutes.collectAsState()
-    val redLightFilterEndMinutes by dashboardViewModel.redLightFilterEndMinutes.collectAsState()
-    val grayscaleFilterActive = rememberScheduledFilterActive(grayscaleFilterEnabled, grayscaleFilterStartMinutes, grayscaleFilterEndMinutes)
-    val redLightFilterActive = rememberScheduledFilterActive(redLightFilterEnabled, redLightFilterStartMinutes, redLightFilterEndMinutes)
-    // Red light wins if both schedules somehow overlap -- it's already a stronger transform
-    // (luminance-only, mapped to the red channel) than plain grayscale, not a separate effect
-    // to stack on top of it.
-    val displayFilterMatrix = when {
-        redLightFilterActive -> RedLightColorMatrix
-        grayscaleFilterActive -> GrayscaleColorMatrix
-        else -> null
-    }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(pixelShiftBackdropColor),
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .offset(x = pixelShiftOffset.x, y = pixelShiftOffset.y)
-                .displayColorFilter(displayFilterMatrix),
-        ) {
-            if (nerdModeEnabled) {
-                NerdModeNavHost(dashboardViewModel)
-            } else {
-                SimpleModeNavHost(dashboardViewModel, onSuppressSystemVolumePanelChange)
-            }
-        }
-        if (oledCheckerboardDimEnabled) {
-            OledCheckerboardOverlay(Modifier.fillMaxSize())
+    // Both OLED-protection effects and the display filters apply at this outermost level (not
+    // inside either branch) so they cover Settings as well as the Dashboard, nerd mode or not.
+    ScreenProtection(dashboardViewModel) {
+        if (nerdModeEnabled) {
+            NerdModeNavHost(dashboardViewModel)
+        } else {
+            SimpleModeNavHost(dashboardViewModel, onSuppressSystemVolumePanelChange)
         }
     }
 
@@ -374,7 +334,7 @@ private fun rememberScheduledFilterActive(enabled: Boolean, startMinutes: Int, e
     return active
 }
 
-private fun isWithinSchedule(startMinutes: Int, endMinutes: Int): Boolean {
+internal fun isWithinSchedule(startMinutes: Int, endMinutes: Int): Boolean {
     val calendar = java.util.Calendar.getInstance()
     val nowMinutes = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calendar.get(java.util.Calendar.MINUTE)
     return if (startMinutes <= endMinutes) {
@@ -389,6 +349,97 @@ private const val FILTER_SCHEDULE_CHECK_MS = 30_000L
 /** Full-screen grayscale, luminance-preserving (the standard-weights [ColorMatrix.setToSaturation]
  * transform), for [AppPreferences.grayscaleFilterEnabled]. */
 private val GrayscaleColorMatrix = ColorMatrix().apply { setToSaturation(0f) }
+
+/** [content] under the user's screen protection: OLED pixel shift and checkerboard dimming, and
+ * the display filters. */
+@Composable
+internal fun ScreenProtection(dashboardViewModel: DashboardViewModel, content: @Composable () -> Unit) {
+    // Both OLED-protection effects apply at this outermost level (not inside either branch)
+    // so they cover Settings as well as the Dashboard, nerd mode or not -- rather than needing
+    // to be threaded into each screen individually.
+    val oledPixelShiftEnabled by dashboardViewModel.oledPixelShiftEnabled.collectAsState()
+    val oledCheckerboardDimEnabled by dashboardViewModel.oledCheckerboardDimEnabled.collectAsState()
+    val pixelShiftOffset = rememberOledPixelShiftOffset(oledPixelShiftEnabled)
+    // Shifting the whole page by a few px would otherwise expose a strip of whatever's behind
+    // it at the screen edge -- painting this backdrop first, unshifted, means that strip is
+    // always a plausible continuation of the page's own background instead of an unrelated
+    // window-default color. Can't replicate the blurred-cover-art or per-track tinted colors
+    // here (those are computed deep inside SimpleDashboardScreen from the current track's
+    // palette), so this only matches exactly for the OLED-black style; elsewhere it falls back
+    // to the plain theme background, which is what the tinted style is itself blended from.
+    val dashboardBackgroundStyle by dashboardViewModel.dashboardBackgroundStyle.collectAsState()
+    val pixelShiftBackdropColor = if (dashboardBackgroundStyle == DashboardBackgroundStyle.OLED_BLACK) {
+        Color.Black
+    } else {
+        MaterialTheme.colorScheme.background
+    }
+
+    // Scheduled display filters -- same outermost-level placement as the OLED effects above,
+    // for the same reason (covers Settings too, not just the Dashboard).
+    val grayscaleFilterEnabled by dashboardViewModel.grayscaleFilterEnabled.collectAsState()
+    val grayscaleFilterStartMinutes by dashboardViewModel.grayscaleFilterStartMinutes.collectAsState()
+    val grayscaleFilterEndMinutes by dashboardViewModel.grayscaleFilterEndMinutes.collectAsState()
+    val redLightFilterEnabled by dashboardViewModel.redLightFilterEnabled.collectAsState()
+    val redLightFilterStartMinutes by dashboardViewModel.redLightFilterStartMinutes.collectAsState()
+    val redLightFilterEndMinutes by dashboardViewModel.redLightFilterEndMinutes.collectAsState()
+    val grayscaleFilterActive = rememberScheduledFilterActive(grayscaleFilterEnabled, grayscaleFilterStartMinutes, grayscaleFilterEndMinutes)
+    val redLightInDarkEnabled by dashboardViewModel.redLightInDarkEnabled.collectAsState()
+    val redLightDarkLux by dashboardViewModel.redLightDarkLux.collectAsState()
+    val redLightFilterActive = if (redLightInDarkEnabled) {
+        rememberAmbientDarkness(redLightFilterEnabled, redLightDarkLux)
+    } else {
+        rememberScheduledFilterActive(redLightFilterEnabled, redLightFilterStartMinutes, redLightFilterEndMinutes)
+    }
+    // Red light wins if both schedules somehow overlap -- it's already a stronger transform
+    // (luminance-only, mapped to the red channel) than plain grayscale, not a separate effect
+    // to stack on top of it.
+    val displayFilterMatrix = when {
+        redLightFilterActive -> RedLightColorMatrix
+        grayscaleFilterActive -> GrayscaleColorMatrix
+        else -> null
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(pixelShiftBackdropColor),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset(x = pixelShiftOffset.x, y = pixelShiftOffset.y)
+                .displayColorFilter(displayFilterMatrix),
+        ) {
+            content()
+        }
+        if (oledCheckerboardDimEnabled) {
+            OledCheckerboardOverlay(Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** True while [enabled] and the light sensor reads dark; the sensor is only listened to while the
+ * app is on screen. */
+@Composable
+private fun rememberAmbientDarkness(enabled: Boolean, thresholdLux: Int): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var dark by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, thresholdLux, lifecycleOwner) {
+        dark = false
+        if (!enabled) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val stop = AmbientDarkness.watch(context, thresholdLux) { dark = it }
+            try {
+                awaitCancellation()
+            } finally {
+                stop()
+                dark = false
+            }
+        }
+    }
+    return enabled && dark
+}
 
 /** Full-screen "red light mode" for [AppPreferences.redLightFilterEnabled] -- the kind used to
  * preserve night vision/dark adaptation (astronomy, night driving): luminance is computed and
@@ -540,6 +591,8 @@ private fun SimpleModeNavHost(dashboardViewModel: DashboardViewModel, onSuppress
     }
 
     val fullscreenModeEnabled by dashboardViewModel.fullscreenModeEnabled.collectAsState()
+    val symmetricDisplayMode by dashboardViewModel.symmetricDisplayMode.collectAsState()
+    val drawsIntoCutout = drawIntoCutoutEffect(symmetricDisplayMode != null)
     val dashboardBackgroundStyle by dashboardViewModel.dashboardBackgroundStyle.collectAsState()
     val nowPlaying by dashboardViewModel.nowPlaying.collectAsState()
     val view = LocalView.current
@@ -611,7 +664,16 @@ private fun SimpleModeNavHost(dashboardViewModel: DashboardViewModel, onSuppress
                         alpha = 1f - finishProgress
                     },
             ) {
-                SettingsScreenWithTopBar(onBack = closeSettings)
+                // The window only reaches into the cutout for the Dashboard's sake -- Settings
+                // keeps clear of it, and of the keyboard.
+                val clearOfCutout = if (drawsIntoCutout) {
+                    Modifier
+                        .background(MaterialTheme.colorScheme.background)
+                        .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.ime))
+                } else {
+                    Modifier
+                }
+                Box(clearOfCutout) { SettingsScreenWithTopBar(onBack = closeSettings) }
             }
         }
     }

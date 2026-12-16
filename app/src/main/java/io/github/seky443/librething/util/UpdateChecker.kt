@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 data class UpdateInfo(val version: String, val releaseUrl: String, val changelog: String)
 
 /**
- * Checks SEKY443/Android-LibreThing's GitHub releases for a version newer than the one
+ * Checks this fork's GitHub releases ([REPOSITORY]) for a version newer than the one
  * installed -- see [io.github.seky443.librething.data.AppPreferences.autoCheckForUpdatesEnabled].
  * A plain unauthenticated call to GitHub's public REST API (60 requests/hour per IP; the caller
  * is expected to throttle actual invocations via
@@ -25,12 +25,13 @@ data class UpdateInfo(val version: String, val releaseUrl: String, val changelog
  * nowhere near that ceiling in practice).
  */
 object UpdateChecker {
-    private const val RELEASES_API_URL = "https://api.github.com/repos/SEKY443/Android-LibreThing/releases/latest"
+    private const val REPOSITORY = "erikas-venckus/Android-LibreThing"
+    private const val RELEASES_API_URL = "https://api.github.com/repos/$REPOSITORY/releases/latest"
 
     /** Where "view the release" hands off to -- the releases list itself, not necessarily the
      * exact matched release's own [UpdateInfo.releaseUrl], since that's a reasonable fallback
      * if a response somehow carries no usable URL of its own. */
-    const val RELEASES_PAGE_URL = "https://github.com/SEKY443/Android-LibreThing/releases"
+    const val RELEASES_PAGE_URL = "https://github.com/$REPOSITORY/releases"
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
